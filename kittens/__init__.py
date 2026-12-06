@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Kittens – make and change game models in Blender.
+
+This file only wires the parts together: it registers the add-on preferences and calls ``register()`` /
+``unregister()`` of every module in ``MODULES``. The parts live in ``core/``, ``ui/`` and ``tools/``; each is
+filled in by its own Jira issue (see the module docstrings), so they can be built in parallel.
+"""
+
+import importlib
+
+import bpy
+
+from .core import open_model, profiles, registry, save_model, settings
+from .ui import panel, workspace
+
+# Order matters: the registry finds the tools before the panel draws their sections.
+MODULES = (settings, profiles, registry, open_model, save_model, workspace, panel)
+
+
+class KittensPreferences(bpy.types.AddonPreferences):
+    """Add-on preferences: where this machine's ``modeler.local.json`` is (``install.ps1`` sets it)."""
+
+    bl_idname = __package__
+
+    settings_file: bpy.props.StringProperty(
+        name="Settings file",
+        description="Path of modeler.local.json (Blender, Godot, game project, active profile)",
+        subtype="FILE_PATH",
+        default="",
+    )
+
+    def draw(self, context):
+        self.layout.prop(self, "settings_file")
+
+
+def register():
+    bpy.utils.register_class(KittensPreferences)
+    for module in MODULES:
+        module.register()
+
+
+def unregister():
+    for module in reversed(MODULES):
+        module.unregister()
+    bpy.utils.unregister_class(KittensPreferences)
+
+
+def reload():
+    """Reload every module (development: run after changing the code, then ``register()`` again)."""
+    for module in MODULES:
+        importlib.reload(module)
