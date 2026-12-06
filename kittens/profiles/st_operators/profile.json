@@ -3,20 +3,16 @@
   "model_folders": [
     "game/modules/*/models/*"
   ],
-  "icon_folder": "game/modules/<module>/icons/<kind>/<id>.png",
+  "icon_folder": "game/modules/{module}/icons/{kind}/{id}.png",
   "source_rules": [
     {
-      "kinds": ["weapons"],
+      "kinds": [],
       "folder": "tools/models/blend/{name}.blend"
-    },
-    {
-      "kinds": ["people", "monsters", "soldier"],
-      "folder": "tools/models/people/{name}.blend"
     }
   ],
   "units": "METERS",
   "up_axis": "+Y",
-  "forward_axis": "+Y",
+  "forward_axis": "+X",
   "markers": {
     "muzzle": "Muzzle",
     "grip": "Grip",

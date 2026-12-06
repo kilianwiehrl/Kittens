@@ -117,17 +117,18 @@ def test_st_operators_profile_ships_and_follows_the_contract():
     profile = profiles.load("st_operators")
     assert profile.name == "St. Operators"
     assert profile.model_folders == ["game/modules/*/models/*"]
-    assert (profile.units, profile.up_axis) == ("METERS", "+Y")
+    assert profile.icon_folder == "game/modules/{module}/icons/{kind}/{id}.png"
+    # tools/models/README.md step 4 and ai_gun.py: the barrel points along Blender +X, up is +Z (the export makes +Y).
+    assert (profile.units, profile.up_axis, profile.forward_axis) == ("METERS", "+Y", "+X")
+    # Every kind's editable source is tools/models/blend/<name>.blend – there is no tools/models/people folder.
+    assert profile.source_rules == [{"kinds": [], "folder": "tools/models/blend/{name}.blend"}]
     assert profile.markers == {"muzzle": "Muzzle", "grip": "Grip", "support": "Support", "magazine": "Magazine"}
     assert profile.protected_list == "tools/models/hand_edited.txt"
-    game_paths = [*profile.model_folders, profile.icon_folder, profile.protected_list]
-    game_paths += [rule["folder"] for rule in profile.source_rules] + list(profile.hooks.values())
-    for path in [path for path in game_paths if path]:
-        assert not Path(path).is_absolute() and ":" not in path, f"profile holds a machine path: {path}"
-    assert [rule["folder"] for rule in profile.source_rules] == [
-        "tools/models/blend/{name}.blend",
-        "tools/models/people/{name}.blend",
-    ]
+    assert profile.hooks == {}
+    patterns = [*profile.model_folders, profile.icon_folder, *(rule["folder"] for rule in profile.source_rules)]
+    for pattern in patterns:
+        assert not Path(pattern).is_absolute() and ":" not in pattern, f"profile holds a machine path: {pattern}"
+        assert "<" not in pattern and ">" not in pattern, f"use {{ }} placeholders, not < >: {pattern}"
 
 
 if __name__ == "__main__":

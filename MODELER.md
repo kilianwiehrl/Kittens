@@ -95,9 +95,9 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
 
 - **Model folders:** `game/modules/<module>/models/<kind>/…glb` (shooter kinds: `weapons`, `people`, `monsters`,
   `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
-- **Editable sources:** guns `tools/models/blend/<gun>.blend`; people `tools/models/people/…blend`. Every model gets a
-  `.blend` + a README how-to; **never overwrite guns listed in `tools/models/hand_edited.txt`**. How models are made:
-  `tools/models/README.md` and `tools/models/briefs/`.
+- **Editable sources:** `tools/models/blend/<name>.blend` for every kind (weapons, buildings, people, monsters). Every
+  model gets a `.blend` + a README how-to; **never overwrite guns listed in `tools/models/hand_edited.txt`**. How
+  models are made: `tools/models/README.md` and `tools/models/briefs/`.
 - **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
   its origin, muzzle forward; obstacles face −Z at the front.
 - **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,
