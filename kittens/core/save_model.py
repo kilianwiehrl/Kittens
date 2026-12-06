@@ -7,8 +7,8 @@ millimetres is converted back to its own units), visible objects only, modifiers
 ``Muzzle`` and ``Grip``) kept as nodes. A model on the profile's protected list (St. Operators:
 ``tools/models/hand_edited.txt``) is refused unless "I edited this by hand" is ticked.
 
-This module also holds the "Save model" operator, with that checkbox. The panel button belongs to ``ui/panel.py``
-(KIT-13), so the operator is registered here but has no panel entry yet.
+This module also holds the "Save model" operator, with that checkbox. The panel's Save box (``ui/panel.py``,
+KIT-54) calls :func:`save_model` with its folder, name and checkbox.
 """
 
 from __future__ import annotations
@@ -243,6 +243,7 @@ class KITTENS_OT_save_model(bpy.types.Operator):
         name="I edited this by hand",
         description="Allow overwriting a model on the profile's protected list",
         default=False,
+        options={"SKIP_SAVE"},
     )
 
     def execute(self, context):

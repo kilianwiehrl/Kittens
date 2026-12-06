@@ -11,7 +11,9 @@ second the kind – the kind is what a source rule's ``kinds`` list matches. Pat
 project from the local settings; without a game project there is no source to find.
 
 Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
-workspace with the start-up file's or the source's own layout.
+workspace with the start-up file's or the source's own layout. The opened path is remembered on the scene so the
+Save model panel can start from it even when a GLB was imported into an unsaved file, and the panel is told at once
+(``add_opened_callback``) so its Save fields show the new file before the operator returns.
 """
 
 from __future__ import annotations
@@ -27,7 +29,12 @@ from .profiles import Profile
 from .settings import Settings
 
 OPEN_MODEL_ID = "kittens.open_model"
+OPENED_MODEL_KEY = "kittens_opened_model"
 UNIT_SCALES = {"METERS": 1.0, "CENTIMETERS": 0.01, "MILLIMETERS": 0.001}
+
+# The UI registers here (``add_opened_callback``) instead of this module importing it: the panel's Save fields
+# must show the file that was just opened before the operator returns, not one timer tick later.
+_opened_callbacks: list = []
 
 
 class OpenModelError(Exception):
@@ -94,15 +101,44 @@ def open_model(
     suffix = model.suffix.lower()
     if suffix == ".blend":
         _open_blend(model)
+        _remember_opened(model)
         return model
     if suffix not in (".glb", ".gltf"):
         raise OpenModelError(f"Not a model file (.glb, .gltf or .blend): {model}")
     source = find_source(model, profile, settings) if profile is not None else None
     if source is not None:
         _open_blend(source)
+        _remember_opened(source)
         return source
     _import_glb(model, profile)
+    _remember_opened(model)
     return model
+
+
+def add_opened_callback(callback) -> None:
+    """Call ``callback(scene)`` right after a model was opened (the panel fills its Save fields this way)."""
+    if callback not in _opened_callbacks:
+        _opened_callbacks.append(callback)
+
+
+def remove_opened_callback(callback) -> None:
+    """Stop calling ``callback`` after an open; safe when it was never added."""
+    if callback in _opened_callbacks:
+        _opened_callbacks.remove(callback)
+
+
+def _remember_opened(path: Path) -> None:
+    """Remember the opened path and tell the listeners; an imported GLB has no ``bpy.data.filepath``.
+
+    Save model starts from this record. Calling the listeners here (not only from the panel timer) means the
+    fields are filled as soon as the open operator returns.
+    """
+    scene = getattr(bpy.context, "scene", None)
+    if scene is None:
+        return
+    scene[OPENED_MODEL_KEY] = str(path)
+    for callback in tuple(_opened_callbacks):
+        callback(scene)
 
 
 def _active_profile(settings: Settings):
