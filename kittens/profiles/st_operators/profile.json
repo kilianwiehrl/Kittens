@@ -1,0 +1,24 @@
+{
+  "name": "St. Operators",
+  "model_folders": [
+    "game/modules/*/models/*"
+  ],
+  "icon_folder": "game/modules/{module}/icons/{kind}/{id}.png",
+  "source_rules": [
+    {
+      "kinds": [],
+      "folder": "tools/models/blend/{name}.blend"
+    }
+  ],
+  "units": "METERS",
+  "up_axis": "+Y",
+  "forward_axis": "+X",
+  "markers": {
+    "muzzle": "Muzzle",
+    "grip": "Grip",
+    "support": "Support",
+    "magazine": "Magazine"
+  },
+  "protected_list": "tools/models/hand_edited.txt",
+  "hooks": {}
+}
