@@ -1,0 +1,27 @@
+# Local settings and notes (machine paths, personal notes) – never commit
+modeler.local.json
+CLAUDE.local.md
+
+# Generated output
+reports/
+build/
+dist/
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Blender backups and lock files
+*.blend1
+*.blend2
+*.blend@
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
