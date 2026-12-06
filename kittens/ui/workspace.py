@@ -14,6 +14,8 @@ copied tab and the tests drive the helper with fake regions instead.
 
 from __future__ import annotations
 
+import functools
+
 import bpy
 
 WORKSPACE_NAME = "Kittens"
@@ -72,7 +74,28 @@ def ensure_workspace(context):
         workspace = _create_workspace()
     _show_panel(workspace)
     _activate(context, workspace)
+    # The switch only happens on the next update, and the tab does not stick on a screen that is not shown yet.
+    schedule_panel_refresh(workspace)
     return workspace
+
+
+def schedule_panel_refresh(workspace) -> bool:
+    """Show the side panel once more after the window really shows ``workspace``; False without an interface.
+
+    Setting ``window.workspace`` takes effect on the next update, so a tab set in the same turn is lost: the first
+    click used to land on "Item" while a second click (workspace already on screen) worked. A one-shot timer after
+    the update fixes that.
+    """
+    if bpy.app.background:
+        return False
+    bpy.app.timers.register(functools.partial(_refresh_panel, workspace), first_interval=0.1)
+    return True
+
+
+def _refresh_panel(workspace):
+    """Timer callback: apply the panel once, then stop (a timer returning None runs once)."""
+    _show_panel(workspace)
+    return None
 
 
 def _create_workspace():

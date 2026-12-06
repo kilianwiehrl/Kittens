@@ -171,6 +171,26 @@ def test_workspace_asks_for_the_kittens_tab():
         kittens.unregister()
 
 
+def test_workspace_refreshes_the_panel_after_the_switch():
+    kittens = helpers.kittens()
+    kittens.register()
+    refreshed = []
+    real = workspace.schedule_panel_refresh
+    workspace.schedule_panel_refresh = lambda chosen: refreshed.append(chosen) or True
+    try:
+        chosen = workspace.ensure_workspace(bpy.context)
+        assert refreshed == [chosen], refreshed
+    finally:
+        workspace.schedule_panel_refresh = real
+        kittens.unregister()
+
+
+def test_panel_refresh_needs_an_interface():
+    if not bpy.app.background:
+        helpers.skip("checks the headless case")
+    assert workspace.schedule_panel_refresh(None) is False
+
+
 def test_second_call_switches_instead_of_creating_another():
     kittens = helpers.kittens()
     kittens.register()
