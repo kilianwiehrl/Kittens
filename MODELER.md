@@ -7,8 +7,9 @@ It is built for the game **St. Operators** first (its models are the test and th
 add-on itself stays **generic**: everything game-specific lives in a **project profile** (folders, units, marker names,
 scripts to call). This repository **may become public open source** – see "Public repository rules".
 
-**Every session reads this file first and updates it in the same commit as its work** (Status, Decisions, profile
-contract). Nothing about the modeler may live only in a chat. Tasks: [`TASKS.md`](TASKS.md).
+**Every session reads this file first.** Decisions and the profile contract are updated in the same commit as the work
+that changes them; Status is written by the "Verify epic" tasks. Nothing about the modeler may live only in a chat.
+Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 
 ## Goal (user, 2026-12-06)
 
@@ -53,22 +54,22 @@ public.
 
 | Step | What | Task |
 |---|---|---|
-| 1 | Base: add-on, workspace, local settings, profiles, tool registry, open/save by the profile's rules | M-001 |
-| 2 | Acceptance check over all models of the configured project | M-002 |
-| 3 | Model browser with preview pictures, drag and drop | M-003 |
-| 4 | Resize: all axes or one, "set real length" | M-004 |
-| 5 | Fit guns into the hands with draggable markers in the aiming pose | M-005 |
-| 6 | Characters: swap head, hair, facial hair, skin colour on one body | later (write tasks after M-005) |
-| 7 | Rig armour: fit to the body, move weights, check in poses | later |
-| 8 | Parts: attachment points, extract / replace / add parts | later, optional |
+| 1 | Base: add-on, workspace, local settings, profiles, tool registry, open/save by the profile's rules | epic 1 (KIT-1) |
+| 2 | Acceptance check over all models of the configured project | epic 1 (KIT-1) |
+| 3 | Model browser with preview pictures, drag and drop | epic 2 (KIT-2) |
+| 4 | Resize: all axes or one, "set real length" | epic 3 (KIT-3) |
+| 5 | Fit guns into the hands with draggable markers in the aiming pose | epic 4 (KIT-4) |
+| 6 | Characters: swap head, hair, facial hair, skin colour on one body | epic 5 (KIT-5) |
+| 7 | Rig armour: fit to the body, move weights, check in poses | epic 6 (KIT-6) |
+| 8 | Parts: attachment points, extract / replace / add parts | epic 7 (KIT-7), optional |
 
-Estimate (Opus sessions with the user checking): first useful version (M-001 – M-005) about 1 week; steps 6 and 7
+Estimate (Opus sessions with the user checking): first useful version (epics 1–4) about 1 week; steps 6 and 7
 about 1½–3 weeks more.
 
 ## St. Operators profile – contract with the game
 
 What the profile relies on in the game project (paths relative to the game repository root). If the game changes one
-of these, the profile and the acceptance check (M-002) are updated to match.
+of these, the profile and the model check (`check.ps1`, KIT-9) are updated to match.
 
 - **Model folders:** `game/modules/<module>/models/<kind>/…glb` (shooter kinds: `weapons`, `people`, `monsters`,
   `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
@@ -95,3 +96,9 @@ of these, the profile and the acceptance check (M-002) are updated to match.
 - 2026-12-06: name Kittens and licence chosen; `README.md` and `.gitignore` pushed to `main` as the first commit.
   These docs (`CLAUDE.md`, `MODELER.md`, `TASKS.md`) go in through the first pull request. Work will also be tracked
   as Jira epics/stories (board set up by the user).
+- 2026-12-06: work moved to Jira project KIT (`TASKS.md` now holds only the rules): epics KIT-1 – KIT-7 (plan steps
+  1+2 → epic 1, steps 3–8 → epics 2–7; epic 7 optional), each ending with a "Verify epic N" task (KIT-46 – KIT-52).
+  Stories are split into sub-tasks that own separate files, so sessions can work in parallel; order shown by
+  "blocks" links. Epic 1 starts with the skeleton KIT-11, then KIT-12 – KIT-16 and KIT-18 in parallel. Epics 5–7
+  have stories only; they are split after epic 4. Sprint 1 holds only epic 1. KIT-26: decide where the St. Operators
+  profile lives.
