@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Open a project model – STUB, filled in by KIT-15.
+"""Open a project model – its editable ``.blend`` source when the profile names one (KIT-15).
 
-Opening prefers the model's editable ``.blend`` source when the profile's source rules name one (St. Operators:
-``tools/models/blend/<gun>.blend``); otherwise the ``.glb`` is imported into a new scene with the profile's
-units and axes. This module also holds the "Open model" operator the panel shows.
+Opening prefers the model's editable ``.blend`` source found by the profile's ``source_rules`` (St. Operators:
+``tools/models/blend/{name}.blend``); otherwise the ``.glb`` is imported into an empty scene with the profile's
+units. The glTF reader handles the profile's ``up_axis`` (glTF is +Y up); a profile that asks for another up axis is
+refused instead of importing a model lying on its side.
+
+A profile's model folder patterns (``game/modules/*/models/*``) are read in order: the first ``*`` is the module, the
+second the kind – the kind is what a source rule's ``kinds`` list matches. Paths in a profile are relative to the game
+project from the local settings; without a game project there is no source to find.
 """
 
 from __future__ import annotations
@@ -11,16 +16,61 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import bpy
+
+from . import profiles as profiles_module
+from . import settings as settings_module
 from .profiles import Profile
 from .settings import Settings
+
+OPEN_MODEL_ID = "kittens.open_model"
+UNIT_SCALES = {"METERS": 1.0, "CENTIMETERS": 0.01, "MILLIMETERS": 0.001}
+
+
+class OpenModelError(Exception):
+    """The model could not be opened; the message says what is missing or unsupported."""
+
+
+def model_parts(model_path: str | os.PathLike, profile: Profile, game_root: Path | None = None) -> dict[str, str]:
+    """Return ``{"name", "module", "kind"}`` of the model, read from the profile's model folder patterns."""
+    model = Path(model_path)
+    relative = model
+    if game_root is not None:
+        try:
+            relative = model.relative_to(game_root)
+        except ValueError:
+            relative = model
+    parts = {"name": model.stem, "module": "", "kind": ""}
+    for pattern in profile.model_folders:
+        matched = _match_folder(relative.parent, pattern)
+        if matched:
+            parts["module"] = matched.get(0, "")
+            parts["kind"] = matched.get(1, "")
+            break
+    return parts
 
 
 def find_source(model_path: str | os.PathLike, profile: Profile, settings: Settings) -> Path | None:
     """Return the editable ``.blend`` source of the model at ``model_path`` by the profile's source rules.
 
-    Returns None when the profile names no source or the file does not exist. Filled in by KIT-15.
+    Returns None when the profile names no source or the file does not exist.
     """
-    raise NotImplementedError("open_model.find_source – KIT-15")
+    model = Path(model_path)
+    game = settings.game_project_path if settings is not None else None
+    if game is None or not profile.source_rules:
+        return None
+    parts = model_parts(model, profile, game)
+    for rule in profile.source_rules:
+        kinds = rule.get("kinds") or []
+        if kinds and parts["kind"] not in kinds:
+            continue
+        pattern = rule.get("folder", "")
+        if not pattern:
+            continue
+        candidate = game / _fill(pattern, parts)
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def open_model(
@@ -32,14 +82,111 @@ def open_model(
 
     A ``.glb`` with a source (:func:`find_source`) opens the ``.blend``; without one the ``.glb`` is imported with
     the profile's units/axes. ``profile`` and ``settings`` default to the active ones from the local settings.
-    Filled in by KIT-15.
     """
-    raise NotImplementedError("open_model.open_model – KIT-15")
+    settings = settings if settings is not None else settings_module.load()
+    profile = profile if profile is not None else _active_profile(settings)
+    model = Path(path)
+    if not model.is_file():
+        raise OpenModelError(f"Model not found: {model}")
+    suffix = model.suffix.lower()
+    if suffix == ".blend":
+        _open_blend(model)
+        return model
+    if suffix not in (".glb", ".gltf"):
+        raise OpenModelError(f"Not a model file (.glb, .gltf or .blend): {model}")
+    source = find_source(model, profile, settings) if profile is not None else None
+    if source is not None:
+        _open_blend(source)
+        return source
+    _import_glb(model, profile)
+    return model
+
+
+def _active_profile(settings: Settings):
+    """The profile the local settings name, or None when this machine names none."""
+    if settings is None or not settings.profile:
+        return None
+    try:
+        return profiles_module.load(settings.profile)
+    except profiles_module.ProfileError as error:
+        raise OpenModelError(str(error)) from error
+
+
+def _fill(pattern: str, parts: dict[str, str]) -> str:
+    text = pattern
+    for key, value in parts.items():
+        text = text.replace("{" + key + "}", value)
+    return text
+
+
+def _match_folder(folder: Path, pattern: str) -> dict[int, str]:
+    """Match ``folder`` against a profile pattern and return the ``*`` captures in order (0, 1, …)."""
+    wanted = Path(pattern).parts
+    actual = folder.parts
+    if len(actual) < len(wanted):
+        return {}
+    captures: dict[int, str] = {}
+    for expected, given in zip(wanted, actual[-len(wanted):]):
+        if expected == "*":
+            captures[len(captures)] = given
+        elif expected != given:
+            return {}
+    return captures
+
+
+def _open_blend(path: Path) -> None:
+    result = bpy.ops.wm.open_mainfile(filepath=str(path))
+    if "FINISHED" not in result:
+        raise OpenModelError(f"Blender could not open {path}")
+
+
+def _import_glb(path: Path, profile: Profile | None) -> None:
+    up_axis = profile.up_axis if profile is not None else "+Y"
+    if up_axis != "+Y":
+        owner = f"Profile '{profile.id}'" if profile is not None else "The profile"
+        raise OpenModelError(f"{owner} expects {up_axis} up; the glTF reader only handles +Y up")
+    units = profile.units if profile is not None else "METERS"
+    scale = UNIT_SCALES.get(units.upper())
+    if scale is None:
+        raise OpenModelError(f"Unknown units '{units}'")
+    _empty_scene()
+    result = bpy.ops.import_scene.gltf(filepath=str(path))
+    if "FINISHED" not in result:
+        raise OpenModelError(f"Blender could not import {path}")
+    if scale != 1.0:
+        for obj in bpy.context.scene.objects:
+            obj.scale = [value * scale for value in obj.scale]
+    bpy.context.scene.unit_settings.system = "METRIC"
+    bpy.context.view_layer.update()
+
+
+def _empty_scene() -> None:
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+
+class KITTENS_OT_open_model(bpy.types.Operator):
+    """Open a project model (its .blend source when there is one)"""
+
+    bl_idname = OPEN_MODEL_ID
+    bl_label = "Open model"
+    bl_description = "Open a model of the game project in this file"
+
+    filepath: bpy.props.StringProperty(name="Model", subtype="FILE_PATH")
+
+    def execute(self, context):
+        try:
+            opened = open_model(self.filepath)
+        except OpenModelError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Opened {opened.name}")
+        return {"FINISHED"}
 
 
 def register():
-    """Register the "Open model" operator. Filled in by KIT-15."""
+    bpy.utils.register_class(KITTENS_OT_open_model)
 
 
 def unregister():
-    """Unregister what :func:`register` registered. Filled in by KIT-15."""
+    bpy.utils.unregister_class(KITTENS_OT_open_model)
