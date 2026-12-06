@@ -11,8 +11,8 @@ A Blender add-on for making and changing 3D models for games – with the mouse,
 Kittens knows nothing about any one game. Everything game-specific – folders, units and axes, marker names, scripts
 to call – lives in a **project profile**. Tools are plug-ins: one Python file each, found automatically.
 
-> **Status:** early version. Installing, opening and saving a model and adding a tool work; the model browser and the
-> tools of the later epics are being built (see [`MODELER.md`](MODELER.md)).
+> **Status:** early version. Installing the add-on, the workspace, tools, and opening and saving a model from Blender's
+> Python console work; the model browser with its own open/save buttons is being built (see [`MODELER.md`](MODELER.md)).
 
 ## Requirements
 
@@ -66,33 +66,50 @@ No settings file is fine: features that need a path say so instead of guessing.
 
 ## Open a model
 
-1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
-2. Click **Open Kittens workspace**. This makes a workspace with one big 3D view and the Kittens sidebar; you can also
-   reach it from **Window → Kittens workspace**.
-3. Press **F3**, type `Open model` and choose it. In the file browser, pick a model of your game project – a `.glb`
-   (or `.blend`).
-4. What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because
-   that is the file you change. Without a source the `.glb` is imported into a **new, unsaved file** with the
-   profile's units and axes – so **Ctrl+S** can never overwrite another model by accident.
+Until the Kittens panel has its own file chooser, a model is opened with the same operator the panel button will call.
 
-The sidebar's model list with preview pictures and drag-and-drop comes with the model browser (epic 2); until then the
-search menu (`F3`) is the way in.
+1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
+2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
+3. Press **Shift+F4** to turn the 3D view into Blender's Python console.
+4. Type this line, with the path of your model (a `.glb` of the game project, or a `.blend`), and press **Enter**:
+
+   ```python
+   bpy.ops.kittens.open_model(filepath=r"C:\path\to\your\game\game\modules\shooter\models\weapons\pistol_45.glb")
+   ```
+
+5. Press **Shift+F5** to get the 3D view back.
+
+What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because that
+is the file you change. Without a source the `.glb` is imported into a **new, unsaved file** with the profile's units
+and axes – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for an
+unsupported up axis stops with an error in the console and changes nothing.
+
+The sidebar's model list with preview pictures and drag-and-drop, and the buttons for open and save, come with the
+model browser (epic 2).
 
 ## Save a model
 
-1. Press **F3**, type `Save model` and choose it.
-2. Fill in the operator panel (bottom left):
-   - **Folder** – where the files go (for a game model, its `…/models/<kind>/` folder in the project).
-   - **Name** – the model name without `.blend`/`.glb`. It defaults to the open file's name; an imported `.glb` has no
-     name yet, so type one there.
-   - **I edited this by hand** – tick only when you really want to overwrite a model on the profile's protected list
-     (St. Operators: the guns in `tools/models/hand_edited.txt`). Without the tick the save is refused and names the
+Like opening, saving runs from the Python console until the panel has a save button.
+
+1. Press **Shift+F4** to turn the 3D view into Blender's Python console.
+2. Type this line with your folder and model name, then press **Enter**:
+
+   ```python
+   bpy.ops.kittens.save_model(target_dir=r"C:\path\to\your\game\game\modules\shooter\models\weapons", name="pistol_45")
+   ```
+
+   - `target_dir` – where the files go; for a game model its `…/models/<kind>/` folder in the project.
+   - `name` – the model name without `.blend`/`.glb`. Without `name` the open file's name is used, and an imported
+     `.glb` has none, so give one.
+   - `hand_edited=True` – only when you really want to overwrite a model on the profile's protected list
+     (St. Operators: the guns in `tools/models/hand_edited.txt`). Without it such a save is refused and names the
      list.
-3. Click **OK**. Kittens writes `<name>.blend` (the source you keep editing) and exports `<name>.glb` (what the game
-   loads) into that folder. The glTF export uses +Y up, metres (or the profile's units), visible objects only, applies
-   modifiers and keeps the markers (empties such as `Muzzle` and `Grip`) as nodes.
-4. Errors – a protected model, an unknown unit, a folder that cannot be written – appear in Blender's status bar and
-   name the file or profile.
+3. Press **Shift+F5** to get the 3D view back.
+
+Kittens writes `<name>.blend` (the source you keep editing) and exports `<name>.glb` (what the game loads) into that
+folder. The glTF export uses +Y up, metres (or the profile's units), visible objects only, applies modifiers and keeps
+the markers (empties such as `Muzzle` and `Grip`) as nodes. Errors – a protected model, an unknown unit, a folder that
+cannot be written – appear in the console and name the file or profile.
 
 Saving checks the profile, but it does not click Godot's import yet; that comes later.
 
