@@ -169,6 +169,23 @@ def test_operator_opens_a_model():
             os.environ[settings_module.ENV_VAR] = old
 
 
+def test_opening_a_model_keeps_the_kittens_workspace():
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        workspace_module = importlib.import_module("kittens.ui.workspace")
+        workspace_module.ensure_workspace(bpy.context)
+        assert workspace_module.find_workspace() is not None
+        root, model = _game("workspace")
+        open_model_module.open_model(model, _profile(source_rules=[]), _settings(root))
+        assert workspace_module.find_workspace() is not None, "importing a model must keep the Kittens workspace"
+        _save_source(root)
+        open_model_module.open_model(model, _profile(), _settings(root))
+        assert workspace_module.find_workspace() is not None, "opening a .blend source must keep the Kittens workspace"
+    finally:
+        kittens.unregister()
+
+
 def test_open_model_prefers_the_blend_source():
     root, model = _game("prefers_source")
     source = _save_source(root)

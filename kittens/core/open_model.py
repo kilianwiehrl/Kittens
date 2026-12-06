@@ -9,6 +9,9 @@ refused instead of importing a model lying on its side.
 A profile's model folder patterns (``game/modules/*/models/*``) are read in order: the first ``*`` is the module, the
 second the kind – the kind is what a source rule's ``kinds`` list matches. Paths in a profile are relative to the game
 project from the local settings; without a game project there is no source to find.
+
+Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
+workspace with the start-up file's or the source's own layout.
 """
 
 from __future__ import annotations
@@ -135,7 +138,8 @@ def _match_folder(folder: Path, pattern: str) -> dict[int, str]:
 
 
 def _open_blend(path: Path) -> None:
-    result = bpy.ops.wm.open_mainfile(filepath=str(path))
+    # load_ui=False: the source file's own saved layout must not replace the Kittens workspace.
+    result = bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)
     if "FINISHED" not in result:
         raise OpenModelError(f"Blender could not open {path}")
 
@@ -165,12 +169,13 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
 
 
 def _fresh_file() -> None:
-    """Start from an empty, unsaved file.
+    """Start from an empty, unsaved file, keeping the interface as it is.
 
     Importing into the current file would keep its path, so Ctrl+S would overwrite the previously opened model (and
-    the old objects/meshes would stay behind as orphans).
+    the old objects/meshes would stay behind as orphans). ``load_ui=False`` matters: without it Blender also loads
+    the start-up file's interface and the Kittens workspace disappears under the user.
     """
-    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.wm.read_homefile(use_empty=True, load_ui=False)
 
 
 class KITTENS_OT_open_model(bpy.types.Operator):
