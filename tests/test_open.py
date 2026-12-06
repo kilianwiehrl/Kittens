@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""KIT-15: open a project model – its .blend source when the profile names one, otherwise the .glb."""
+
+import importlib
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import bpy
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import helpers  # noqa: E402
+
+open_model_module = importlib.import_module("kittens.core.open_model")
+profiles_module = importlib.import_module("kittens.core.profiles")
+settings_module = importlib.import_module("kittens.core.settings")
+
+DATA = Path(__file__).resolve().parent / "data"
+CUBE_GLB = DATA / "cube.glb"  # self-made 1 m x 1 m x 2 m box, +Y up glTF
+SOURCE_RULE = {"kinds": [], "folder": "tools/models/blend/{name}.blend"}
+
+
+def _profile(**overrides):
+    values = {
+        "id": "test_game",
+        "name": "Test Game",
+        "root": helpers.temp_dir(),
+        "model_folders": ["game/modules/*/models/*"],
+        "source_rules": [dict(SOURCE_RULE)],
+    }
+    values.update(overrides)
+    return profiles_module.Profile(**values)
+
+
+def _settings(game):
+    return settings_module.Settings(game_project=str(game))
+
+
+def _game(name):
+    """Make a throw-away game tree with one weapon model and return ``(root, model_path)``."""
+    root = helpers.temp_dir() / name
+    models = root / "game/modules/shooter/models/weapons"
+    models.mkdir(parents=True)
+    model = models / "pistol_test.glb"
+    shutil.copyfile(CUBE_GLB, model)
+    return root, model
+
+
+def _save_source(root):
+    """Save the current file as this model's editable source and return its path."""
+    source = root / "tools/models/blend/pistol_test.blend"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(source))
+    return source
+
+
+def _gun_glb():
+    """Self-made gun-like model: a 2 m box away from the origin with a ``Muzzle`` empty 0.5 m along +X."""
+    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    box = bpy.context.object
+    box.location = (2, 0, 0)
+    bpy.ops.object.empty_add(type="PLAIN_AXES")
+    marker = bpy.context.object
+    marker.name = "Muzzle"
+    marker.parent = box
+    marker.location = (0.5, 0, 0)
+    path = helpers.temp_dir() / "gun_test.glb"
+    bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=False)
+    return path
+
+
+def _mesh():
+    bpy.context.view_layer.update()
+    return next(obj for obj in bpy.context.scene.objects if obj.type == "MESH")
+
+
+def _dimensions():
+    return tuple(round(value, 3) for value in _mesh().dimensions)
+
+
+def test_model_parts_reads_module_kind_and_name():
+    root, model = _game("parts")
+    parts = open_model_module.model_parts(model, _profile(), root)
+    assert parts == {"name": "pistol_test", "module": "shooter", "kind": "weapons"}, parts
+
+
+def test_find_source_follows_the_profile_rule():
+    root, model = _game("source_rule")
+    source = _save_source(root)
+    assert open_model_module.find_source(model, _profile(), _settings(root)) == source
+
+
+def test_find_source_returns_none_without_a_source_a_project_or_matching_kind():
+    root, model = _game("no_source")
+    profile = _profile()
+    assert open_model_module.find_source(model, profile, _settings(root)) is None
+    assert open_model_module.find_source(model, profile, settings_module.Settings()) is None
+    _save_source(root)
+    people_only = _profile(source_rules=[{"kinds": ["people"], "folder": "tools/models/blend/{name}.blend"}])
+    assert open_model_module.find_source(model, people_only, _settings(root)) is None, "weapons must not match people"
+
+
+def test_import_uses_the_profile_units_and_keeps_gltf_up_axis():
+    root, model = _game("import")
+    opened = open_model_module.open_model(model, _profile(), _settings(root))
+    assert opened == model
+    assert _dimensions() == (1.0, 1.0, 2.0), _dimensions()  # +Y up glTF comes back as +Z up in Blender
+    centimetres = _profile(units="CENTIMETERS", source_rules=[])
+    open_model_module.open_model(model, centimetres, _settings(root))
+    assert _dimensions() == (0.01, 0.01, 0.02), _dimensions()
+
+
+def test_import_starts_a_fresh_file_without_the_previous_path():
+    root, model = _game("fresh")
+    other = helpers.temp_dir() / "some_other_source.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(other))
+    assert Path(bpy.data.filepath) == other
+
+    opened = open_model_module.open_model(model, _profile(source_rules=[]), _settings(root))
+    assert opened == model
+    assert bpy.data.filepath == "", f"an imported model must not keep the old file path: {bpy.data.filepath}"
+    remaining = list(bpy.context.scene.objects)
+    assert len(remaining) == 1 and remaining[0].type == "MESH", [obj.name for obj in remaining]
+
+
+def test_units_scale_children_once_and_move_roots():
+    glb = _gun_glb()
+    profile = _profile(units="CENTIMETERS", source_rules=[])
+    open_model_module.open_model(glb, profile, _settings(glb.parent))
+    bpy.context.view_layer.update()
+
+    muzzle = bpy.data.objects["Muzzle"]
+    assert tuple(round(value, 4) for value in muzzle.matrix_world.to_scale()) == (0.01, 0.01, 0.01), "double scale"
+    box = _mesh()
+    assert round(box.location.x, 4) == 0.02, f"the root must move with the model: {box.location.x}"
+    assert round(muzzle.matrix_world.translation.x, 4) == 0.025, muzzle.matrix_world.translation
+
+
+def test_import_refuses_an_up_axis_the_reader_cannot_do():
+    root, model = _game("axis")
+    try:
+        open_model_module.open_model(model, _profile(up_axis="+Z", source_rules=[]), _settings(root))
+    except open_model_module.OpenModelError as error:
+        assert "+Z" in str(error), error
+    else:
+        raise AssertionError("no OpenModelError for an unsupported up axis")
+
+
+def test_operator_opens_a_model():
+    root, model = _game("operator")
+    settings_file = helpers.temp_dir() / "operator_settings.json"
+    settings_file.write_text(json.dumps({"game_project": str(root), "profile": ""}), encoding="utf-8")
+    old = os.environ.get(settings_module.ENV_VAR)
+    os.environ[settings_module.ENV_VAR] = str(settings_file)  # the same result on every machine
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        result = bpy.ops.kittens.open_model(filepath=str(model))
+        assert result == {"FINISHED"}, result
+        assert any(obj.type == "MESH" for obj in bpy.context.scene.objects)
+    finally:
+        kittens.unregister()
+        if old is None:
+            os.environ.pop(settings_module.ENV_VAR, None)
+        else:
+            os.environ[settings_module.ENV_VAR] = old
+
+
+def test_opening_a_model_keeps_the_kittens_workspace():
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        workspace_module = importlib.import_module("kittens.ui.workspace")
+        workspace_module.ensure_workspace(bpy.context)
+        assert workspace_module.find_workspace() is not None
+        root, model = _game("workspace")
+        open_model_module.open_model(model, _profile(source_rules=[]), _settings(root))
+        assert workspace_module.find_workspace() is not None, "importing a model must keep the Kittens workspace"
+        _save_source(root)
+        open_model_module.open_model(model, _profile(), _settings(root))
+        assert workspace_module.find_workspace() is not None, "opening a .blend source must keep the Kittens workspace"
+    finally:
+        kittens.unregister()
+
+
+def test_open_model_prefers_the_blend_source():
+    root, model = _game("prefers_source")
+    source = _save_source(root)
+    opened = open_model_module.open_model(model, _profile(), _settings(root))
+    assert opened == source, f"the .blend source must win over the .glb: {opened}"
+    assert Path(bpy.data.filepath) == source
+
+
+if __name__ == "__main__":
+    helpers.run(globals())
