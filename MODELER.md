@@ -1,0 +1,97 @@
+# Modeler – design and status
+
+A Blender add-on that helps make and change 3D models for a game with the mouse: find a model, resize it, fit guns
+into the hands, swap heads and hair, rig armour – and save it straight into the game project.
+
+It is built for the game **St. Operators** first (its models are the test and the acceptance criteria), but the
+add-on itself stays **generic**: everything game-specific lives in a **project profile** (folders, units, marker names,
+scripts to call). This repository **may become public open source** – see "Public repository rules".
+
+**Every session reads this file first and updates it in the same commit as its work** (Status, Decisions, profile
+contract). Nothing about the modeler may live only in a chat. Tasks: [`TASKS.md`](TASKS.md).
+
+## Goal (user, 2026-12-06)
+
+- Make the game's models the way the user wants them – all models of the game project serve as tests and acceptance
+  criteria.
+- Easy with the mouse: turn, move, scale in a Blender-like 3D view and see the result at once.
+- The project's models are browsable with preview pictures; drag and drop them into the scene.
+- Saves what the game needs (`.glb`) plus the editable Blender source (`.blend`).
+- Extendable: more tools and scripts can be added any time without touching the core.
+
+## Decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-06 | Built as a **Blender add-on** (Blender 5.2 LTS extension), not a standalone program: Blender gives the 3D view, gizmos, undo, glTF in/out and weight painting. |
+| 2026-12-06 | **Own repository**, separate from the game repository. It may become **public open source**. |
+| 2026-12-06 | **Project profiles:** the core knows nothing about one game. A profile (a folder with a JSON file and optional Python hooks) says where models, sources and icons are, the units/axes, marker names, which scripts do fitting/rigging. St. Operators is the first profile. |
+| 2026-12-06 | Its own simple **workspace** (big buttons in one side panel, short how-to texts, no menus a beginner doesn't need). The user finds plain Blender hard – keep it simple. |
+| 2026-12-06 | **Tools are plug-ins:** one Python file per tool in the add-on's `tools/` folder, found automatically. |
+| 2026-12-06 | The St. Operators profile **calls the game's existing scripts** (in the game repo's `tools/models/`) instead of copying them. Generic parts may later be rewritten here (clean, own code) so the public add-on works without them. |
+| 2026-12-06 | **Mixamo is not automated** (no official API; scripting the website is fragile and against its terms). Rigging is local (Mixamo-style skeleton names, Blender's Rigify). Uploading to Mixamo by hand stays possible. |
+| 2026-12-06 | **Parts** (attachment points; swap barrel/stock/trigger/scope, sword guard/pommel) **come later and are optional** – nothing else depends on them. |
+| 2026-12-06 | Vehicles: only resize for now (the game has no vehicle system yet). |
+| 2026-12-06 | Licence: **GPL-2.0-or-later** (as usual for Blender add-ons that use Blender's Python API). |
+| 2026-12-06 | Public name **Kittens**; repository `github.com/kilianwiehrl/Kittens` (public). `main` is protected: changes only through pull requests, no force pushes, no deletion. |
+
+**Open – user to decide:** whether the St. Operators profile stays here or moves into the game repo before going
+public.
+
+## Public repository rules
+
+- **No personal data or machine paths in tracked files.** User name, local paths (Blender, the game folder), accounts
+  and preferences go into git-ignored files: `modeler.local.json` (settings the add-on reads) and `CLAUDE.local.md`
+  (notes for agents). Tracked files only show examples (`modeler.local.example.json`).
+- **No secrets** (API keys, tokens – e.g. of AI model services) anywhere in the repository.
+- **No game assets or paid/AI-generated models from the game** in this repository. Tests run against the game project
+  named in `modeler.local.json`; the public repo only ships small self-made or CC0 sample models (with their licence
+  noted).
+- Code written here is original; no code copied from other projects unless its licence allows it and it is credited.
+
+## Plan
+
+| Step | What | Task |
+|---|---|---|
+| 1 | Base: add-on, workspace, local settings, profiles, tool registry, open/save by the profile's rules | M-001 |
+| 2 | Acceptance check over all models of the configured project | M-002 |
+| 3 | Model browser with preview pictures, drag and drop | M-003 |
+| 4 | Resize: all axes or one, "set real length" | M-004 |
+| 5 | Fit guns into the hands with draggable markers in the aiming pose | M-005 |
+| 6 | Characters: swap head, hair, facial hair, skin colour on one body | later (write tasks after M-005) |
+| 7 | Rig armour: fit to the body, move weights, check in poses | later |
+| 8 | Parts: attachment points, extract / replace / add parts | later, optional |
+
+Estimate (Opus sessions with the user checking): first useful version (M-001 – M-005) about 1 week; steps 6 and 7
+about 1½–3 weeks more.
+
+## St. Operators profile – contract with the game
+
+What the profile relies on in the game project (paths relative to the game repository root). If the game changes one
+of these, the profile and the acceptance check (M-002) are updated to match.
+
+- **Model folders:** `game/modules/<module>/models/<kind>/…glb` (shooter kinds: `weapons`, `people`, `monsters`,
+  `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
+- **Editable sources:** guns `tools/models/blend/<gun>.blend`; people `tools/models/people/…blend`. Every model gets a
+  `.blend` + a README how-to; **never overwrite guns listed in `tools/models/hand_edited.txt`**. How models are made:
+  `tools/models/README.md` and `tools/models/briefs/`.
+- **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
+  its origin, muzzle forward; obstacles face −Z at the front.
+- **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,
+  `Magazine`. A gun's model length is also in its item's `look` in `game/modules/shooter/data/weapons.json`.
+- **People:** MPFB (MakeHuman) body with the Mixamo skeleton (`mixamorig:*`), `--match-rig` T-pose; clips retarget in
+  the game (`game/scripts/Battle/ClipRetarget.cs`). Gear goes on by slot via `tools/models/fit_gear.py`; fixes are
+  stored in `tools/models/gear_fit.json` and re-applied on every rebuild (`tools/models/build_person_test.ps1`).
+- **Existing fit tools to build on:** `tools/models/fit_stage.py` / `fit_apply.py` (fitting stages in
+  `tools/models/fit/*.blend`), `fit_axes.py`, `fit_motion.py`, `tools/fit.ps1` (guide: `tools/FIT_GUIDE.md`).
+- **Godot import** after a change: the Godot console exe (path in `modeler.local.json`) with
+  `--headless --path game --import`.
+- Item data, numbers and menus stay in the game's data/config – the modeler never hard-codes game content.
+
+## Status
+
+- 2026-12-06: plan, decisions, public rules and the St. Operators contract written; tasks M-001 – M-005 open. Nothing
+  built, nothing committed yet (the user commits when ready).
+- 2026-12-06: name Kittens and licence chosen; `README.md` and `.gitignore` pushed to `main` as the first commit.
+  These docs (`CLAUDE.md`, `MODELER.md`, `TASKS.md`) go in through the first pull request. Work will also be tracked
+  as Jira epics/stories (board set up by the user).
