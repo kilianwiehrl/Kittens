@@ -38,16 +38,45 @@ class FakeLayout:
         return None
 
 
+class FakeRegion:
+    """A UI region whose tab Blender lets us set."""
+
+    type = "UI"
+    alignment = "RIGHT"
+
+    def __init__(self):
+        self.active_panel_category = "UNSUPPORTED"
+
+
+class LockedRegion:
+    """A UI region as ``--background`` reports it: reading works, writing raises."""
+
+    type = "UI"
+    alignment = "RIGHT"
+
+    @property
+    def active_panel_category(self):
+        return "Item"
+
+
+def _area(kind, regions=(), width=800, height=600):
+    return types.SimpleNamespace(type=kind, width=width, height=height, regions=list(regions))
+
+
 def _tool(name, idname, how_to):
     return types.SimpleNamespace(name=name, how_to=how_to, operator=types.SimpleNamespace(bl_idname=idname))
 
 
+def labels(record):
+    return [item[1] for item in record if item[0] == "label"]
+
+
 def test_panel_draws_one_box_per_section_with_big_buttons_and_how_to():
     sections = {
-        "Open and save": [_tool("Open model", "kittens.open_model", "Pick a model, click here.")],
+        "Open and save": [_tool("Open model", "kittens.open_model", "Pick a model.")],
         "View": [
-            _tool("Frame selected", "kittens.frame_selected", "Zooms to what you selected."),
-            _tool("Look from front", "kittens.look_front", "Front view in one click."),
+            _tool("Frame selected", "kittens.frame_selected", "Zoom to it."),
+            _tool("Look from front", "kittens.look_front", "Front view."),
         ],
     }
     record = []
@@ -59,14 +88,7 @@ def test_panel_draws_one_box_per_section_with_big_buttons_and_how_to():
         "kittens.frame_selected",
         "kittens.look_front",
     ], operators
-    labels = [item[1] for item in record if item[0] == "label"]
-    assert labels == [
-        "Open and save",
-        "Pick a model, click here.",
-        "View",
-        "Zooms to what you selected.",
-        "Front view in one click.",
-    ], labels
+    assert labels(record) == ["Open and save", "Pick a model.", "View", "Zoom to it.", "Front view."], record
 
 
 def test_panel_needs_no_boxes_for_no_sections():
@@ -81,6 +103,16 @@ def test_panel_has_the_open_workspace_button():
     assert ("operator", "kittens.open_workspace", "Open Kittens workspace") in record, record
 
 
+def test_long_how_to_text_wraps_instead_of_being_cut_off():
+    text = "Select the part you want to change, then click the button: the view zooms to it."
+    record = []
+    panel.draw_how_to(FakeLayout(record), text, width=30)
+    lines = labels(record)
+    assert len(lines) > 1, f"a one-line label would be cut off: {lines}"
+    assert all(len(line) <= 30 for line in lines), lines
+    assert " ".join(lines) == text, lines
+
+
 def test_menu_entry_opens_the_workspace():
     record = []
     workspace.draw_menu(types.SimpleNamespace(layout=FakeLayout(record)), None)
@@ -88,14 +120,19 @@ def test_menu_entry_opens_the_workspace():
 
 
 def test_areas_to_close_keeps_the_biggest_3d_view():
-    def area(kind, width, height):
-        return types.SimpleNamespace(type=kind, width=width, height=height)
-
-    small_view, big_view = area("VIEW_3D", 200, 200), area("VIEW_3D", 900, 800)
-    properties, outliner = area("PROPERTIES", 300, 900), area("OUTLINER", 300, 200)
+    small_view, big_view = _area("VIEW_3D", width=200, height=200), _area("VIEW_3D", width=900, height=800)
+    properties, outliner = _area("PROPERTIES", width=300, height=900), _area("OUTLINER", width=300, height=200)
     closers = workspace.areas_to_close([small_view, properties, big_view, outliner])
     assert [id(item) for item in closers] == [id(small_view), id(properties), id(outliner)]
-    assert [id(item) for item in workspace.areas_to_close([big_view])] == []
+    assert workspace.areas_to_close([big_view]) == []
+
+
+def test_sidebar_switches_to_the_kittens_tab():
+    region = FakeRegion()
+    assert workspace.select_panel_category(_area("VIEW_3D", [region])) is True
+    assert region.active_panel_category == workspace.PANEL_CATEGORY
+    assert workspace.select_panel_category(_area("VIEW_3D", [LockedRegion()])) is False, "read-only must not raise"
+    assert workspace.select_panel_category(_area("PROPERTIES")) is False
 
 
 def test_operator_creates_the_workspace_with_a_3d_view_and_sidebar():
@@ -117,6 +154,20 @@ def test_operator_creates_the_workspace_with_a_3d_view_and_sidebar():
         assert views, "the workspace has no 3D view"
         assert all(space.show_region_ui for space in views), "the side panel must be shown"
     finally:
+        kittens.unregister()
+
+
+def test_workspace_asks_for_the_kittens_tab():
+    kittens = helpers.kittens()
+    kittens.register()
+    asked = []
+    real = workspace.select_panel_category
+    workspace.select_panel_category = lambda area, category=workspace.PANEL_CATEGORY: asked.append(category) or True
+    try:
+        workspace.ensure_workspace(bpy.context)
+        assert asked and set(asked) == {workspace.PANEL_CATEGORY}, asked
+    finally:
+        workspace.select_panel_category = real
         kittens.unregister()
 
 
