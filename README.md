@@ -12,8 +12,8 @@ Kittens knows nothing about any one game. Everything game-specific – folders, 
 to call – lives in a **project profile**. Tools are plug-ins: one Python file each, found automatically.
 
 > **Status:** early version. Installing the add-on, the workspace, tools, and opening and saving a model from Blender's
-> Python console work. The model browser (epic 2) adds the model list and the open button, KIT-54 the save button (see
-> [`MODELER.md`](MODELER.md)).
+> Python console work. The model browser (epic 2) adds the model list with previews and drag-and-drop, KIT-54 the save
+> button (see [`MODELER.md`](MODELER.md)).
 
 ## Requirements
 
@@ -30,8 +30,9 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
    ```
 
    Open `modeler.local.json` in a text editor and set `"blender"` to your `blender.exe`. To work on a game project,
-   also set `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`) –
-   with an empty profile Kittens opens plain `.glb` files and checks no protected list. `modeler.local.json` is
+   also set `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`),
+   replacing the example's placeholder paths (or making them empty) – with an empty profile Kittens opens plain
+   `.glb` files and checks no protected list. `modeler.local.json` is
    git-ignored – machine paths never go into tracked files.
 3. Open PowerShell in the folder and install the add-on:
 
@@ -72,13 +73,15 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 | `profile` | Id of the active project profile, e.g. `st_operators`. |
 
 `game_project` and `profile` together make the profile features work: the `.blend` source lookup and the protected
-list. Empty values switch both off silently. With no settings file at all the add-on still opens models in metres and
-+Y up, without a source, and saves without the protected-list check; only `install.ps1` and `tests\run.ps1` stop with
-an error.
+list. Empty values switch both off silently.
+
+With no settings file at all the add-on still opens models in metres and +Y up, without a source, and saves without
+the protected-list check. Only `install.ps1` and `tests\run.ps1` stop with an error.
 
 ## Open a model
 
-The open button arrives with the model browser; for now the same operator runs from Blender's Python console.
+Opening from the panel comes with the model browser (epic 2); until then the same operator runs from Blender's
+Python console.
 
 1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
 2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
@@ -96,14 +99,9 @@ is the file you change. Without a source the `.glb` is imported into a **new, un
 units – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for another
 up axis than +Y stops with an error in the console and changes nothing.
 
-The sidebar's model list with preview pictures and drag-and-drop, and the open button, come with the model browser
-(epic 2).
-
 ## Save a model
 
-Open the model you want to save first – from a fresh Blender the save would write the start-up cube.
-
-1. Open the model (see [Open a model](#open-a-model)).
+1. Open the model you want to save – from a fresh Blender the save would write the start-up cube.
 2. Press **Shift+F4** to turn the 3D view into Blender's Python console.
 3. Type this line with a folder of your own and a model name, then press **Enter**:
 
