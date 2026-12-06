@@ -52,8 +52,14 @@ To update after changing the code, run `.\install.ps1` again and restart Blender
 
 ### Settings file
 
-`modeler.local.json` in this folder (or the file named by the environment variable `KITTENS_SETTINGS`, or the
-add-on's **Settings file** preference – first match wins):
+Kittens looks for the settings file in this order and uses the first one it finds:
+
+1. the path passed to `kittens.core.settings.load(path)` (the tests use this);
+2. the environment variable `KITTENS_SETTINGS`;
+3. the add-on's **Settings file** preference – `install.ps1` sets it to this folder's `modeler.local.json`;
+4. `modeler.local.json` in this folder, when Kittens runs from its source (the tests).
+
+Usually that is `modeler.local.json` in this folder. Its keys:
 
 | Key | What it is |
 |---|---|
@@ -84,34 +90,41 @@ is the file you change. Without a source the `.glb` is imported into a **new, un
 and axes – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for an
 unsupported up axis stops with an error in the console and changes nothing.
 
-The sidebar's model list with preview pictures and drag-and-drop, and the buttons for open and save, come with the
-model browser (epic 2).
+The sidebar's model list with preview pictures and drag-and-drop, and the open button, come with the model browser
+(epic 2); the save button comes with KIT-54.
 
 ## Save a model
 
-Like opening, saving runs from the Python console until the panel has a save button.
+Like opening, saving runs from the Python console until the panel has its save button.
 
 1. Press **Shift+F4** to turn the 3D view into Blender's Python console.
-2. Type this line with your folder and model name, then press **Enter**:
+2. Type this line with a folder of your own and a model name, then press **Enter**:
 
    ```python
-   bpy.ops.kittens.save_model(target_dir=r"C:\path\to\your\game\game\modules\shooter\models\weapons", name="pistol_45")
+   bpy.ops.kittens.save_model(target_dir=r"C:\path\to\my_models", name="pistol_test")
    ```
 
-   - `target_dir` – where the files go; for a game model its `…/models/<kind>/` folder in the project.
+   - `target_dir` – the folder **both** files are written into. Kittens always puts the `.blend` and the `.glb` in this
+     one folder; use a folder of your own. Saving straight into a game project's own layout comes with **Save into
+     game** (KIT-34).
    - `name` – the model name without `.blend`/`.glb`. Without `name` the open file's name is used, and an imported
      `.glb` has none, so give one.
-   - `hand_edited=True` – only when you really want to overwrite a model on the profile's protected list
-     (St. Operators: the guns in `tools/models/hand_edited.txt`). Without it such a save is refused and names the
-     list.
+   - `hand_edited=True` – only for deliberately replacing a model on the profile's protected list (St. Operators: the
+     guns in `tools/models/hand_edited.txt`). Without it such a save is refused and names the list.
 3. Press **Shift+F5** to get the 3D view back.
 
-Kittens writes `<name>.blend` (the source you keep editing) and exports `<name>.glb` (what the game loads) into that
-folder. The glTF export uses +Y up, metres (or the profile's units), visible objects only, applies modifiers and keeps
-the markers (empties such as `Muzzle` and `Grip`) as nodes. Errors – a protected model, an unknown unit, a folder that
+Kittens writes `<name>.blend` (the source you keep editing) and `<name>.glb` (what the game loads) into that folder.
+The glTF export uses +Y up, metres (or the profile's units), visible objects only, applies modifiers and keeps the
+markers (empties such as `Muzzle` and `Grip`) as nodes. Errors – a protected model, an unknown unit, a folder that
 cannot be written – appear in the console and name the file or profile.
 
+For St. Operators, the editable gun sources belong in the game project's `tools/models/blend/` folder; until **Save into
+game** (KIT-34) exists, move the `.blend` there yourself.
+
 Saving checks the profile, but it does not click Godot's import yet; that comes later.
+
+> **KIT-54** adds a **Save model** button to the Kittens panel; when it lands, this section switches from the console
+to that button.
 
 ## Add a tool
 
@@ -171,7 +184,7 @@ The functions another issue or a tool may call. Their **parameter names are the 
 `tests/test_skeleton.py` fail if a signature changes:
 
 ```python
-settings.load(path)                                       # local settings, missing file -> empty
+settings.load(path)                                       # settings; no file found -> empty, a named-but-missing file raises SettingsError
 settings.find_file(path)
 profiles.list_ids(profiles_dir)                           # profile folder names
 profiles.load(profile_id, profiles_dir)                   # one profile.json, checked
