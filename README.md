@@ -32,8 +32,8 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
    Open `modeler.local.json` in a text editor and set `"blender"` to your `blender.exe`. To work on a game project,
    also set `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`),
    replacing the example's placeholder paths (or making them empty) – with an empty profile Kittens opens plain
-   `.glb` files and checks no protected list. `modeler.local.json` is
-   git-ignored – machine paths never go into tracked files.
+   `.glb` files and checks no protected list. `modeler.local.json` is git-ignored – machine paths never go into
+   tracked files.
 3. Open PowerShell in the folder and install the add-on:
 
    ```powershell
@@ -188,19 +188,19 @@ The functions another issue or a tool may call. Their **parameter names are the 
 `tests/test_skeleton.py` fail if a signature changes:
 
 ```python
-settings.load(path)                                       # settings for one file
+settings.load(path)  # settings for one file
 settings.find_file(path)
-profiles.list_ids(profiles_dir)                           # profile folder names
-profiles.load(profile_id, profiles_dir)                   # one profile.json, checked
-registry.discover(tools_dir)                              # (tools, problems) without registering
-registry.tools()                                          # the registered tools
-registry.sections()                                       # {section: [Tool]} for the panel
-open_model.find_source(model_path, profile, settings)     # the model's .blend source or None
-open_model.open_model(path, profile, settings)            # opens source or imports the .glb
-save_model.is_protected(name, profile, settings)          # on the profile's protected list?
+profiles.list_ids(profiles_dir)  # profile folder names
+profiles.load(profile_id, profiles_dir)  # one profile.json, checked
+registry.discover(tools_dir)  # (tools, problems) without registering
+registry.tools()  # the registered tools
+registry.sections()  # {section: [Tool]} for the panel
+open_model.find_source(model_path, profile, settings)  # the model's .blend source or None
+open_model.open_model(path, profile, settings)  # opens source or imports the .glb
+save_model.is_protected(name, profile, settings)  # on the profile's protected list?
 save_model.save_model(target_dir, name=None, *, hand_edited=False, profile=None, settings=None)
-workspace.ensure_workspace(context)                       # creates/switches the Kittens workspace
-panel.draw_sections(layout, sections)                     # one box per section, big buttons
+workspace.ensure_workspace(context)  # creates/switches the Kittens workspace
+panel.draw_sections(layout, sections)  # one box per section, big buttons
 ```
 
 `settings.load()` returns empty settings when no settings file is found; a path that is named but missing raises
