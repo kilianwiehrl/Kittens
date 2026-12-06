@@ -149,20 +149,28 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
     scale = UNIT_SCALES.get(units.upper())
     if scale is None:
         raise OpenModelError(f"Unknown units '{units}'")
-    _empty_scene()
+    _fresh_file()
     result = bpy.ops.import_scene.gltf(filepath=str(path))
     if "FINISHED" not in result:
         raise OpenModelError(f"Blender could not import {path}")
     if scale != 1.0:
+        # Only root objects: a child (Muzzle, Grip, …) inherits its parent's transform, so scaling it too would
+        # shrink it twice; root locations must shrink with the model or the parts drift away from it.
         for obj in bpy.context.scene.objects:
-            obj.scale = [value * scale for value in obj.scale]
+            if obj.parent is None:
+                obj.location = [value * scale for value in obj.location]
+                obj.scale = [value * scale for value in obj.scale]
     bpy.context.scene.unit_settings.system = "METRIC"
     bpy.context.view_layer.update()
 
 
-def _empty_scene() -> None:
-    for obj in list(bpy.data.objects):
-        bpy.data.objects.remove(obj, do_unlink=True)
+def _fresh_file() -> None:
+    """Start from an empty, unsaved file.
+
+    Importing into the current file would keep its path, so Ctrl+S would overwrite the previously opened model (and
+    the old objects/meshes would stay behind as orphans).
+    """
+    bpy.ops.wm.read_homefile(use_empty=True)
 
 
 class KITTENS_OT_open_model(bpy.types.Operator):
