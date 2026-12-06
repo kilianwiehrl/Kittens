@@ -12,7 +12,8 @@ Kittens knows nothing about any one game. Everything game-specific – folders, 
 to call – lives in a **project profile**. Tools are plug-ins: one Python file each, found automatically.
 
 > **Status:** early version. Installing the add-on, the workspace, tools, and opening and saving a model from Blender's
-> Python console work; the model browser with its own open/save buttons is being built (see [`MODELER.md`](MODELER.md)).
+> Python console work. The model browser (epic 2) adds the model list and the open button, KIT-54 the save button (see
+> [`MODELER.md`](MODELER.md)).
 
 ## Requirements
 
@@ -28,8 +29,10 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
    Copy-Item modeler.local.example.json modeler.local.json
    ```
 
-   Open `modeler.local.json` in a text editor and set at least `"blender"` to your `blender.exe`. `modeler.local.json`
-   is git-ignored – machine paths never go into tracked files.
+   Open `modeler.local.json` in a text editor and set `"blender"` to your `blender.exe`. To work on a game project,
+   also set `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`) –
+   with an empty profile Kittens opens plain `.glb` files and checks no protected list. `modeler.local.json` is
+   git-ignored – machine paths never go into tracked files.
 3. Open PowerShell in the folder and install the add-on:
 
    ```powershell
@@ -68,11 +71,14 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 | `game_project` | Root folder of the game project the active profile works on. |
 | `profile` | Id of the active project profile, e.g. `st_operators`. |
 
-No settings file is fine: features that need a path say so instead of guessing.
+`game_project` and `profile` together make the profile features work: the `.blend` source lookup and the protected
+list. Empty values switch both off silently. With no settings file at all the add-on still opens models in metres and
++Y up, without a source, and saves without the protected-list check; only `install.ps1` and `tests\run.ps1` stop with
+an error.
 
 ## Open a model
 
-Until the Kittens panel has its own file chooser, a model is opened with the same operator the panel button will call.
+The open button arrives with the model browser; for now the same operator runs from Blender's Python console.
 
 1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
 2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
@@ -80,48 +86,48 @@ Until the Kittens panel has its own file chooser, a model is opened with the sam
 4. Type this line, with the path of your model (a `.glb` of the game project, or a `.blend`), and press **Enter**:
 
    ```python
-   bpy.ops.kittens.open_model(filepath=r"C:\path\to\your\game\game\modules\shooter\models\weapons\pistol_45.glb")
+   bpy.ops.kittens.open_model(filepath=r"C:\path\to\st_operators\game\modules\shooter\models\weapons\pistol_45.glb")
    ```
 
 5. Press **Shift+F5** to get the 3D view back.
 
 What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because that
-is the file you change. Without a source the `.glb` is imported into a **new, unsaved file** with the profile's units
-and axes – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for an
-unsupported up axis stops with an error in the console and changes nothing.
+is the file you change. Without a source the `.glb` is imported into a **new, unsaved file**, scaled to the profile's
+units – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for another
+up axis than +Y stops with an error in the console and changes nothing.
 
 The sidebar's model list with preview pictures and drag-and-drop, and the open button, come with the model browser
-(epic 2); the save button comes with KIT-54.
+(epic 2).
 
 ## Save a model
 
-Like opening, saving runs from the Python console until the panel has its save button.
+Open the model you want to save first – from a fresh Blender the save would write the start-up cube.
 
-1. Press **Shift+F4** to turn the 3D view into Blender's Python console.
-2. Type this line with a folder of your own and a model name, then press **Enter**:
+1. Open the model (see [Open a model](#open-a-model)).
+2. Press **Shift+F4** to turn the 3D view into Blender's Python console.
+3. Type this line with a folder of your own and a model name, then press **Enter**:
 
    ```python
    bpy.ops.kittens.save_model(target_dir=r"C:\path\to\my_models", name="pistol_test")
    ```
 
-   - `target_dir` – the folder **both** files are written into. Kittens always puts the `.blend` and the `.glb` in this
-     one folder; use a folder of your own. Saving straight into a game project's own layout comes with **Save into
-     game** (KIT-34).
+   - `target_dir` – the folder **both** files are written into. Kittens always puts the `.blend` and the `.glb` in
+     this one folder; use a folder of your own. Saving straight into a game project's own layout comes with **Save
+     into game** (KIT-34).
    - `name` – the model name without `.blend`/`.glb`. Without `name` the open file's name is used, and an imported
      `.glb` has none, so give one.
    - `hand_edited=True` – only for deliberately replacing a model on the profile's protected list (St. Operators: the
      guns in `tools/models/hand_edited.txt`). Without it such a save is refused and names the list.
-3. Press **Shift+F5** to get the 3D view back.
+4. Press **Shift+F5** to get the 3D view back.
 
 Kittens writes `<name>.blend` (the source you keep editing) and `<name>.glb` (what the game loads) into that folder.
-The glTF export uses +Y up, metres (or the profile's units), visible objects only, applies modifiers and keeps the
-markers (empties such as `Muzzle` and `Grip`) as nodes. Errors – a protected model, an unknown unit, a folder that
-cannot be written – appear in the console and name the file or profile.
+The glTF export is always +Y up and in metres – a profile in centimetres or millimetres is converted for you – and
+writes visible objects only, with modifiers applied and the markers (empties such as `Muzzle` and `Grip`) kept as
+nodes. Errors – a protected model, an unknown unit, a folder that cannot be written – appear in the console and name
+the file or profile.
 
 For St. Operators, the editable gun sources belong in the game project's `tools/models/blend/` folder; until **Save into
 game** (KIT-34) exists, move the `.blend` there yourself.
-
-Saving checks the profile, but it does not click Godot's import yet; that comes later.
 
 > **KIT-54** adds a **Save model** button to the Kittens panel; when it lands, this section switches from the console
 to that button.
@@ -184,7 +190,7 @@ The functions another issue or a tool may call. Their **parameter names are the 
 `tests/test_skeleton.py` fail if a signature changes:
 
 ```python
-settings.load(path)                                       # settings; no file found -> empty, a named-but-missing file raises SettingsError
+settings.load(path)                                       # settings for one file
 settings.find_file(path)
 profiles.list_ids(profiles_dir)                           # profile folder names
 profiles.load(profile_id, profiles_dir)                   # one profile.json, checked
@@ -198,6 +204,9 @@ save_model.save_model(target_dir, name=None, *, hand_edited=False, profile=None,
 workspace.ensure_workspace(context)                       # creates/switches the Kittens workspace
 panel.draw_sections(layout, sections)                     # one box per section, big buttons
 ```
+
+`settings.load()` returns empty settings when no settings file is found; a path that is named but missing raises
+`SettingsError`.
 
 Run the tests (one headless Blender per file, temp folder per file):
 
