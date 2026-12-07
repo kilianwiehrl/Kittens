@@ -1,0 +1,387 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Open, save and compare every model of the active profile (KIT-19).
+
+``check.ps1`` starts this file in headless Blender. For every ``.glb`` under the active profile's
+``model_folders`` it
+
+1. opens the model with :func:`kittens.core.open_model.open_model` (the editable ``.blend`` source when the profile
+   names one, otherwise the imported ``.glb``),
+2. measures it (``compare.measure``, rest pose, visible geometry only),
+3. saves it into the temp folder with :func:`kittens.core.save_model.save_model` (the copies are not the game, so
+   the check passes ``hand_edited=True``; the game project is never written to),
+4. reopens the saved ``.blend`` and ``.glb`` and compares size, vertex count (exact in the ``.blend``, welded
+   surface vertices in the ``.glb``), triangles, materials, markers, bones and animations with the original,
+5. when a source was opened, also compares the game's own ``.glb`` with that source for bounds, markers and bones,
+   so a stale or accidentally scaled game copy fails the check too (the game build may bake the source's mesh).
+
+The result list (``model, check, expected, found, passed``) is written as JSON for the report (KIT-20); every
+difference is printed. A difference makes Blender exit 1; a setup problem (no settings, profile, game project or
+models) exits 2. ``--godot`` calls ``check/godot_import.py`` after the model checks; KIT-21 fills that stub in.
+
+Run it through ``check.ps1``; it is not a Blender add-on operator and needs no registered tool.
+
+JSON shape::
+
+    {
+      "profile": {"id": "...", "name": "..."},
+      "game_project": "...",
+      "filter": "",
+      "generated_at": "...",
+      "models": [{"model": "...", "path": "...", "passed": true, "checks": 17, "failures": 0}],
+      "results": [{"model": "...", "check": "...", "expected": "...", "found": "...", "passed": true}],
+      "summary": {"models": 0, "passed": 0, "failed": 0, "checks": 0, "differences": 0, "godot": false}
+    }
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+CHECK_DIR = Path(__file__).resolve().parent
+REPO_ROOT = CHECK_DIR.parent
+for _path in (str(REPO_ROOT), str(CHECK_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import compare  # noqa: E402
+from kittens.core import open_model  # noqa: E402
+from kittens.core import profiles as profiles_module  # noqa: E402
+from kittens.core import save_model  # noqa: E402
+from kittens.core import settings as settings_module  # noqa: E402
+
+NO_GAME = settings_module.Settings()  # the saved copy must be read itself, never resolved to a game source
+
+
+class CheckError(Exception):
+    """The check cannot start: no settings, profile, game project or matching model."""
+
+
+@dataclass
+class ModelRun:
+    """One checked model's summary for the report."""
+
+    model: str
+    path: str
+    passed: bool
+    checks: int
+    failures: int
+
+
+@dataclass
+class RunResult:
+    """Everything one check run produced."""
+
+    profile_id: str
+    profile_name: str
+    models: list[str]
+    results: list[compare.CheckResult]
+    model_runs: list[ModelRun]
+    temp_dir: Path
+
+    @property
+    def failures(self) -> list[compare.CheckResult]:
+        return [result for result in self.results if not result.passed]
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.failures else 0
+
+
+def run_check(
+    settings: settings_module.Settings | None = None,
+    profile: profiles_module.Profile | None = None,
+    temp_dir: str | Path | None = None,
+    filter: str = "",
+    godot: bool = False,
+    results_path: str | Path | None = None,
+    log=print,
+) -> RunResult:
+    """Check every model of ``profile`` and return the rows; see the module docstring.
+
+    ``settings`` and ``profile`` default to the active ones from ``modeler.local.json``. ``temp_dir`` defaults to a
+    new folder in the system temp; the caller removes it (``check.ps1`` does). ``filter`` keeps only models whose
+    id contains that text (case-insensitive). The JSON result list is written to ``results_path``, default
+    ``<temp_dir>/check-results.json``.
+    """
+    settings = settings if settings is not None else settings_module.load()
+    profile = profile if profile is not None else _active_profile(settings)
+    game = settings.game_project_path
+    if game is None or not game.is_dir():
+        raise CheckError(
+            "The game project from the settings file is not a folder. Set \"game_project\" in modeler.local.json "
+            "or pass -Settings to check.ps1."
+        )
+    temp = Path(temp_dir) if temp_dir is not None else Path(tempfile.mkdtemp(prefix="kittens-check-"))
+    temp.mkdir(parents=True, exist_ok=True)
+
+    paths = _model_paths(profile, game)
+    if filter:
+        wanted = filter.casefold()
+        paths = [path for path in paths if wanted in _model_id(path, profile, game).casefold()]
+    if not paths:
+        scope = f' matching "{filter}"' if filter else ""
+        raise CheckError(f"Profile '{profile.id}' has no .glb models{scope} under {game}.")
+
+    log(f"== {profile.name} ({profile.id}): {len(paths)} model(s)")
+    log(f"== Saving copies to {temp}")
+
+    results: list[compare.CheckResult] = []
+    saved_models: list[compare.SavedModel] = []
+    model_runs: list[ModelRun] = []
+    total = len(paths)
+    for number, path in enumerate(paths, start=1):
+        model = _model_id(path, profile, game)
+        log(f"[{number:3}/{total}] {model}", end=" ... ")
+        try:
+            rows, saved_model = _check_model(number, model, path, profile, settings, temp)
+        except Exception as error:  # noqa: BLE001 - one model must not stop the run
+            rows = [compare.failure(model, "check", "the model is checked", _error(error))]
+            saved_model = None
+        results.extend(rows)
+        if saved_model is not None:
+            saved_models.append(saved_model)
+        failures = sum(1 for row in rows if not row.passed)
+        model_runs.append(
+            ModelRun(
+                model=model,
+                path=_relative(path, game),
+                passed=failures == 0,
+                checks=len(rows),
+                failures=failures,
+            )
+        )
+        log("PASS" if failures == 0 else f"FAIL ({failures} difference(s))")
+
+    if godot:
+        results = _run_godot(saved_models, settings, temp, results, model_runs, log)
+
+    failures = [result for result in results if not result.passed]
+    if failures:
+        log("")
+        log("== Failures")
+        current = None
+        for row in failures:
+            if row.model != current:
+                log(row.model)
+                current = row.model
+            log(f"  {row.check}: expected {row.expected}; found {row.found}")
+
+    passed_models = sum(1 for run in model_runs if run.passed)
+    log("")
+    log(
+        f"== {len(model_runs)} model(s): {passed_models} passed, {len(model_runs) - passed_models} failed; "
+        f"{len(results)} check(s), {len(failures)} difference(s)"
+    )
+
+    result_path = Path(results_path) if results_path is not None else temp / "check-results.json"
+    _write_results(result_path, profile, game, filter, godot, model_runs, results)
+    log(f"== Results: {result_path}")
+    return RunResult(
+        profile_id=profile.id,
+        profile_name=profile.name,
+        models=[run.model for run in model_runs],
+        results=results,
+        model_runs=model_runs,
+        temp_dir=temp,
+    )
+
+
+def _check_model(
+    number: int,
+    model: str,
+    path: Path,
+    profile: profiles_module.Profile,
+    settings: settings_module.Settings,
+    temp: Path,
+) -> tuple[list[compare.CheckResult], compare.SavedModel | None]:
+    """Open, measure and save one model; return its rows and the saved ``.glb`` (if any)."""
+    rows: list[compare.CheckResult] = []
+    try:
+        opened = open_model.open_model(path, profile, settings)
+        original = compare.measure()
+    except Exception as error:  # noqa: BLE001 - a broken model becomes a report line
+        return [compare.failure(model, "open", "the model opens", _error(error))], None
+
+    target = temp / "saved" / f"{number:03}-{_safe_name(model)}"  # the number keeps sanitized ids apart
+    try:
+        saved = save_model.save_model(
+            target,
+            path.stem,
+            hand_edited=True,  # the target is the temp folder, never the game's protected models
+            profile=profile,
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001 - a refused save becomes a report line
+        return [*rows, compare.failure(model, "save", "the model saves into the temp folder", _error(error))], None
+    saved_model = compare.SavedModel(model=model, glb_path=saved.glb_path)
+
+    try:
+        open_model.open_model(saved.blend_path, profile, NO_GAME)
+        rows.extend(compare.compare_saved_blend(model, original, compare.measure()))
+    except Exception as error:  # noqa: BLE001
+        rows.append(compare.failure(model, "saved blend.open", "the saved .blend opens", _error(error)))
+
+    try:
+        open_model.open_model(saved.glb_path, profile, NO_GAME)
+        rows.extend(compare.compare_saved_glb(model, original, compare.measure()))
+    except Exception as error:  # noqa: BLE001
+        rows.append(compare.failure(model, "saved glb.open", "the saved .glb opens", _error(error)))
+
+    if Path(opened).resolve() != Path(path).resolve():
+        # A source was opened; the game's own .glb must agree with it.
+        try:
+            open_model.open_model(path, profile, NO_GAME)
+            rows.extend(compare.compare_game(model, original, compare.measure()))
+        except Exception as error:  # noqa: BLE001
+            rows.append(compare.failure(model, "game.open", "the game's .glb opens", _error(error)))
+
+    return rows, saved_model
+
+
+def _run_godot(
+    saved_models: list[compare.SavedModel],
+    settings: settings_module.Settings,
+    temp: Path,
+    results: list[compare.CheckResult],
+    model_runs: list[ModelRun],
+    log,
+) -> list[compare.CheckResult]:
+    """Call the KIT-21 Godot step and fold its rows into the run."""
+    if not saved_models:
+        log("== Godot: no saved copies to import")
+        return results
+    try:
+        import godot_import  # noqa: PLC0415 - only needed with -Godot
+
+        godot_rows = list(godot_import.check(saved_models, settings, temp))
+    except Exception as error:  # noqa: BLE001 - a broken Godot step is a failed result, not a traceback
+        godot_rows = [compare.failure("*", "godot", "the Godot import check runs", _error(error))]
+    by_model = {run.model: run for run in model_runs}
+    for row in godot_rows:
+        results.append(row)
+        run = by_model.get(row.model)
+        if run is not None:
+            run.checks += 1
+            if not row.passed:
+                run.failures += 1
+                run.passed = False
+    return results
+
+
+def _active_profile(settings: settings_module.Settings) -> profiles_module.Profile:
+    if not settings.profile:
+        raise CheckError(
+            "No profile in the settings file. Set \"profile\" and \"game_project\" in modeler.local.json or pass "
+            "-Settings to check.ps1."
+        )
+    return profiles_module.load(settings.profile)
+
+
+def _model_paths(profile: profiles_module.Profile, game: Path) -> list[Path]:
+    """Every ``.glb`` directly inside the profile's model folders, sorted by path."""
+    found: dict[Path, Path] = {}
+    for pattern in profile.model_folders:
+        for folder in sorted(game.glob(pattern)):
+            if not folder.is_dir():
+                continue
+            for model in sorted(folder.glob("*.glb")):
+                found[model.resolve()] = model
+    return [found[key] for key in sorted(found, key=lambda item: item.as_posix().casefold())]
+
+
+def _model_id(path: Path, profile: profiles_module.Profile, game: Path) -> str:
+    parts = open_model.model_parts(path, profile, game)
+    if parts["module"] and parts["kind"]:
+        return f'{parts["module"]}/{parts["kind"]}/{parts["name"]}'
+    return _relative(path, game) or path.name
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _safe_name(text: str) -> str:
+    cleaned = "".join(
+        character if character.isalnum() or character in "-_. " else "_" for character in text
+    )
+    return cleaned.strip(" .") or "model"
+
+
+def _error(error: Exception) -> str:
+    message = str(error).strip() or error.__class__.__name__
+    return f"{type(error).__name__}: {message}"
+
+
+def _write_results(
+    path: Path,
+    profile: profiles_module.Profile,
+    game: Path,
+    filter_text: str,
+    godot: bool,
+    model_runs: list[ModelRun],
+    results: list[compare.CheckResult],
+) -> None:
+    failures = sum(1 for result in results if not result.passed)
+    document = {
+        "profile": {"id": profile.id, "name": profile.name},
+        "game_project": str(game),
+        "filter": filter_text,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "models": [asdict(run) for run in model_runs],
+        "results": [asdict(result) for result in results],
+        "summary": {
+            "models": len(model_runs),
+            "passed": sum(1 for run in model_runs if run.passed),
+            "failed": sum(1 for run in model_runs if not run.passed),
+            "checks": len(results),
+            "differences": failures,
+            "godot": godot,
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _arguments(argv: list[str] | None) -> list[str]:
+    if argv is not None:
+        return list(argv)
+    if "--" in sys.argv:
+        return sys.argv[sys.argv.index("--") + 1 :]
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Open, save and compare every model of the active profile.")
+    parser.add_argument("--temp", help="folder for the saved copies (default: a new temp folder)")
+    parser.add_argument("--settings", help="modeler.local.json to read (default: the usual lookup)")
+    parser.add_argument("--filter", default="", help="only models whose id contains this text")
+    parser.add_argument("--godot", action="store_true", help="also import the saved copies in Godot (KIT-21)")
+    parser.add_argument("--results", help="JSON result file (default: <temp>/check-results.json)")
+    options = parser.parse_args(_arguments(argv))
+
+    try:
+        settings = settings_module.load(options.settings) if options.settings else settings_module.load()
+        run = run_check(
+            settings=settings,
+            temp_dir=options.temp,
+            filter=options.filter,
+            godot=options.godot,
+            results_path=options.results,
+        )
+    except (CheckError, settings_module.SettingsError, profiles_module.ProfileError) as error:
+        print(f"Kittens model check: {error}", file=sys.stderr, flush=True)
+        return 2
+    return run.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
