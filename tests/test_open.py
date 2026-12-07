@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import types
 from pathlib import Path
 
 import bpy
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402
 
 open_model_module = importlib.import_module("kittens.core.open_model")
+panel = importlib.import_module("kittens.ui.panel")
 profiles_module = importlib.import_module("kittens.core.profiles")
 settings_module = importlib.import_module("kittens.core.settings")
 
@@ -192,6 +194,167 @@ def test_open_model_prefers_the_blend_source():
     opened = open_model_module.open_model(model, _profile(), _settings(root))
     assert opened == source, f"the .blend source must win over the .glb: {opened}"
     assert Path(bpy.data.filepath) == source
+
+
+class FakeLayout:
+    """Records what the panel draws, without a Blender interface."""
+
+    def __init__(self, record):
+        self.record = record
+        self.scale_y = 1.0
+
+    def box(self):
+        self.record.append(("box",))
+        return FakeLayout(self.record)
+
+    def column(self, align=False):
+        self.record.append(("column",))
+        return FakeLayout(self.record)
+
+    def label(self, text="", **options):
+        self.record.append(("label", text))
+
+    def prop(self, owner, name, text="", **options):
+        self.record.append(("prop", owner, name, text))
+
+    def operator(self, idname, text="", **options):
+        self.record.append(("operator", idname, text))
+        return None
+
+
+class FakeWindowManager:
+    """Stands in for Blender's window manager and records the operator the file browser was asked for."""
+
+    def __init__(self):
+        self.calls = []
+
+    def fileselect_add(self, browser_operator):
+        self.calls.append(browser_operator)
+
+
+def _point_settings_at(name, **values):
+    """Write a settings file and make it the one ``settings.load()`` finds; returns the old environment value."""
+    path = helpers.temp_dir() / name
+    path.write_text(json.dumps(values), encoding="utf-8")
+    old = os.environ.get(settings_module.ENV_VAR)
+    os.environ[settings_module.ENV_VAR] = str(path)
+    return old
+
+
+def _restore_settings(old):
+    if old is None:
+        os.environ.pop(settings_module.ENV_VAR, None)
+    else:
+        os.environ[settings_module.ENV_VAR] = old
+
+
+def test_the_open_browser_starts_in_the_game_model_folder():
+    root, _model = _game("browser_folder")
+    old = _point_settings_at("browser_folder_settings.json", game_project=str(root), profile="st_operators")
+    try:
+        models = root / "game/modules"
+        assert open_model_module.start_folder() == str(models) + os.sep, open_model_module.start_folder()
+        # The game project itself is the fallback when the profile's model folders do not exist there.
+        bare = helpers.temp_dir() / "browser_folder_bare_game"
+        bare.mkdir()
+        bare_settings = settings_module.Settings(game_project=str(bare), profile="st_operators")
+        assert open_model_module.start_folder(bare_settings) == str(bare) + os.sep
+        # No profile, no game project or a broken profile keeps Blender's last folder instead of failing.
+        assert open_model_module.start_folder(settings_module.Settings(game_project=str(root))) == ""
+        assert open_model_module.start_folder(settings_module.Settings()) == ""
+        unknown = settings_module.Settings(game_project=str(root), profile="no_such_profile")
+        assert open_model_module.start_folder(unknown) == ""
+    finally:
+        _restore_settings(old)
+
+
+def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
+    root, model = _game("browser_invoke")
+    old = _point_settings_at("browser_invoke_settings.json", game_project=str(root), profile="st_operators")
+    try:
+        # A Blender operator cannot be instantiated outside bpy.ops, so invoke runs on a stand-in that only has to
+        # carry the filepath; it is the same invoke the panel button and F3 call.
+        operator = types.SimpleNamespace(filepath="")
+        window_manager = FakeWindowManager()
+        context = types.SimpleNamespace(window_manager=window_manager)
+
+        result = open_model_module.KITTENS_OT_open_model.invoke(operator, context, types.SimpleNamespace())
+        assert result == {"RUNNING_MODAL"}, result
+        assert window_manager.calls == [operator], "the browser must be asked for, not a model opened"
+        assert Path(operator.filepath) == root / "game/modules", operator.filepath
+
+        # A path the operator already carries stays, so Blender opens its folder with that file selected.
+        operator.filepath = str(model)
+        open_model_module.KITTENS_OT_open_model.invoke(operator, context, types.SimpleNamespace())
+        assert operator.filepath == str(model), operator.filepath
+        assert len(window_manager.calls) == 2, "every invoke asks for the browser again"
+    finally:
+        _restore_settings(old)
+
+
+def test_a_broken_settings_file_is_reported_not_left_as_a_traceback():
+    _root, model = _game("broken_settings")
+    broken = helpers.temp_dir() / "broken_settings.json"
+    broken.write_text("{ not json", encoding="utf-8")
+    old = os.environ.get(settings_module.ENV_VAR)
+    os.environ[settings_module.ENV_VAR] = str(broken)
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        try:
+            bpy.ops.kittens.open_model(filepath=str(model))
+        except RuntimeError as error:
+            assert broken.name in str(error), error
+        else:
+            raise AssertionError("a broken settings file was not reported")
+    finally:
+        kittens.unregister()
+        _restore_settings(old)
+
+
+def test_the_file_browser_shows_only_glb_and_blend_files():
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        properties = bpy.ops.kittens.open_model.get_rna_type().properties
+        assert "filter_glob" in properties, "the operator must give the file browser a filter"
+        shown = properties["filter_glob"].default
+        assert set(shown.split(";")) == {"*.glb", "*.blend"}, shown
+    finally:
+        kittens.unregister()
+
+
+def test_the_panel_draws_the_open_button_with_its_how_to():
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        record = []
+        panel.draw_open_box(FakeLayout(record))
+        assert record.count(("box",)) == 1, record
+        assert ("label", panel.OPEN_BOX_TITLE) in record, record
+        assert ("operator", open_model_module.OPEN_MODEL_ID, "Open model") in record, record
+        shown = " ".join(item[1] for item in record if item[0] == "label")
+        assert ".glb" in shown and ".blend" in shown, record
+    finally:
+        kittens.unregister()
+
+
+def test_the_main_panel_draws_open_above_save():
+    bpy.ops.wm.read_homefile(use_empty=True)
+    kittens = helpers.kittens()
+    kittens.register()
+    try:
+        record = []
+
+        class FakePanel:
+            layout = FakeLayout(record)
+
+        panel.KITTENS_PT_main.draw(FakePanel(), bpy.context)
+        open_at = record.index(("operator", open_model_module.OPEN_MODEL_ID, "Open model"))
+        save_at = record.index(("operator", panel.SAVE_PANEL_ID, "Save model"))
+        assert open_at < save_at, record
+    finally:
+        kittens.unregister()
 
 
 if __name__ == "__main__":

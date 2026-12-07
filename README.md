@@ -11,9 +11,9 @@ A Blender add-on for making and changing 3D models for games – with the mouse,
 Kittens knows nothing about any one game. Everything game-specific – folders, units and axes, marker names, scripts
 to call – lives in a **project profile**. Tools are plug-ins: one Python file each, found automatically.
 
-> **Status:** early version. Installing the add-on, the workspace, tools, and opening and saving a model from Blender's
-> Python console work. The model browser (epic 2) adds the model list with previews and drag-and-drop, KIT-54 the save
-> button (see [`MODELER.md`](MODELER.md)).
+> **Status:** early version. Installing the add-on, the workspace, tools, and opening a model or saving it from the
+> Kittens panel work. The model browser (epic 2) adds the model list with previews and drag-and-drop (see
+> [`MODELER.md`](MODELER.md)).
 
 ## Requirements
 
@@ -80,24 +80,17 @@ the protected-list check. Only `install.ps1` and `tests\run.ps1` stop with an er
 
 ## Open a model
 
-Opening from the panel comes with the model browser (epic 2); until then the same operator runs from Blender's
-Python console.
-
 1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
 2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
-3. Press **Shift+F4** to turn the 3D view into Blender's Python console.
-4. Type this line, with the path of your model (a `.glb` of the game project, or a `.blend`), and press **Enter**:
-
-   ```python
-   bpy.ops.kittens.open_model(filepath=r"C:\path\to\st_operators\game\modules\shooter\models\weapons\pistol_45.glb")
-   ```
-
-5. Press **Shift+F5** to get the 3D view back.
-
-What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because that
-is the file you change. Without a source the `.glb` is imported into a **new, unsaved file**, scaled to the profile's
-units – so **Ctrl+S** can never overwrite another model by accident. A wrong path or a profile that asks for another
-up axis than +Y stops with an error in the console and changes nothing.
+3. Click **Open model** in the **Open model** box, or press **F3**, type `Open model` and pick it.
+4. Blender's file browser opens. It lists only `.glb` and `.blend` model files, plus the folders to reach them, and
+   starts in your game project's model folder when the settings name a profile and a game project (St. Operators:
+   `game/modules`). Pick the model and click **Open model** in the browser.
+5. What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because
+   that is the file you change. Without a source the `.glb` is imported into a **new, unsaved file**, scaled to the
+   profile's units – so **Ctrl+S** can never overwrite another model by accident. Cancelling the browser changes
+   nothing; a profile that asks for another up axis than +Y stops with an error in Blender's status bar instead of
+   opening a model lying on its side.
 
 ## Save a model
 
@@ -127,8 +120,8 @@ the file or profile.
 For St. Operators, the editable gun sources belong in the game project's `tools/models/blend/` folder; until **Save into
 game** (KIT-34) exists, move the `.blend` there yourself.
 
-> **KIT-54** adds a **Save model** button to the Kittens panel; when it lands, this section switches from the console
-to that button.
+> The Kittens panel's **Save model** box does the same with clicks: pick a folder, type a name, tick **I edited this
+> by hand** only for a protected model, and click **Save model**. The console steps above stay for scripts.
 
 ## Add a tool
 
@@ -197,6 +190,7 @@ registry.tools()  # the registered tools
 registry.sections()  # {section: [Tool]} for the panel
 open_model.find_source(model_path, profile, settings)  # the model's .blend source or None
 open_model.open_model(path, profile, settings)  # opens source or imports the .glb
+open_model.start_folder(settings)  # folder the Open model browser starts in
 save_model.is_protected(name, profile, settings)  # on the profile's protected list?
 save_model.save_model(target_dir, name=None, *, hand_edited=False, profile=None, settings=None)
 workspace.ensure_workspace(context)  # creates/switches the Kittens workspace

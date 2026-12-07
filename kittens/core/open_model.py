@@ -10,6 +10,11 @@ A profile's model folder patterns (``game/modules/*/models/*``) are read in orde
 second the kind – the kind is what a source rule's ``kinds`` list matches. Paths in a profile are relative to the game
 project from the local settings; without a game project there is no source to find.
 
+The module also holds the **Open model** operator (KIT-55). It takes its file from Blender's file browser
+(``ImportHelper``), shows only ``.glb`` and ``.blend`` files and starts in the game project's model folder. The
+Kittens panel's button and F3 both reach the same ``invoke``; whatever the browser returns runs the plain
+:func:`open_model` above, unchanged.
+
 Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
 workspace with the start-up file's or the source's own layout. The opened path is remembered on the scene so the
 Save model panel can start from it even when a GLB was imported into an unsaved file, and the panel is told at once
@@ -24,6 +29,7 @@ import os
 from pathlib import Path
 
 import bpy
+from bpy_extras.io_utils import ImportHelper
 
 from . import profiles as profiles_module
 from . import settings as settings_module
@@ -32,6 +38,7 @@ from .settings import Settings
 
 OPEN_MODEL_ID = "kittens.open_model"
 OPENED_MODEL_KEY = "kittens_opened_model"
+MODEL_FILTER = "*.glb;*.blend"  # what the file browser shows
 UNIT_SCALES = {"METERS": 1.0, "CENTIMETERS": 0.01, "MILLIMETERS": 0.001}
 
 # The UI registers here (``add_opened_callback``) instead of this module importing it: the panel's Save fields
@@ -117,6 +124,30 @@ def open_model(
     return model
 
 
+def start_folder(settings: Settings | None = None) -> str:
+    """Return the folder the Open model browser starts in (with a trailing separator), or "".
+
+    The first folder of the profile's ``model_folders`` that exists under the game project, cut before the pattern's
+    first ``*``: St. Operators' ``game/modules/*/models/*`` starts in ``game/modules``. The game project itself is
+    the fallback when none of those folders exists. No profile, no game project, or a settings file that cannot be
+    read gives "" – Blender then keeps its last folder, and the operator reports the real problem once a model is
+    picked.
+    """
+    try:
+        settings = settings if settings is not None else settings_module.load()
+        profile = _active_profile(settings)
+    except (settings_module.SettingsError, OpenModelError):
+        return ""
+    game = settings.game_project_path
+    if profile is None or game is None or not profile.model_folders:
+        return ""
+    for pattern in profile.model_folders:
+        folder = game / _fixed_prefix(pattern)
+        if folder.is_dir():
+            return str(folder) + os.sep
+    return str(game) + os.sep if game.is_dir() else ""
+
+
 def add_opened_callback(callback) -> None:
     """Call ``callback(scene)`` right after a model was opened (the panel fills its Save fields this way)."""
     if callback not in _opened_callbacks:
@@ -153,6 +184,19 @@ def _active_profile(settings: Settings):
         return profiles_module.load(settings.profile)
     except profiles_module.ProfileError as error:
         raise OpenModelError(str(error)) from error
+
+
+def _fixed_prefix(pattern: str) -> Path:
+    """The pattern's folders before its first ``*``: ``game/modules/*/models/*`` -> ``game/modules``.
+
+    Only ``*`` is a wildcard, the same as in :func:`_match_folder`, so both read a profile pattern the same way.
+    """
+    parts = []
+    for part in Path(pattern).parts:
+        if "*" in part:
+            break
+        parts.append(part)
+    return Path(*parts) if parts else Path()
 
 
 def _fill(pattern: str, parts: dict[str, str]) -> str:
@@ -218,19 +262,31 @@ def _fresh_file() -> None:
     bpy.ops.wm.read_homefile(use_empty=True, load_ui=False)
 
 
-class KITTENS_OT_open_model(bpy.types.Operator):
+class KITTENS_OT_open_model(bpy.types.Operator, ImportHelper):
     """Open a project model (its .blend source when there is one)"""
 
     bl_idname = OPEN_MODEL_ID
     bl_label = "Open model"
     bl_description = "Open a model of the game project in this file"
 
-    filepath: bpy.props.StringProperty(name="Model", subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(name="Model files", default=MODEL_FILTER, options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        """Ask for the file to open: the panel's Open model button and F3 both come here.
+
+        A path the operator already carries stays (Blender shows its folder with that file selected); otherwise the
+        browser starts in :func:`start_folder`. ``execute`` runs only after a file was picked, so cancelling changes
+        nothing.
+        """
+        if not self.filepath:
+            self.filepath = start_folder()
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
     def execute(self, context):
         try:
             opened = open_model(self.filepath)
-        except OpenModelError as error:
+        except (OpenModelError, settings_module.SettingsError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         self.report({"INFO"}, f"Opened {opened.name}")
