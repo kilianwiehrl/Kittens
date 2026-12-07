@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The Kittens side panel (KIT-13, KIT-54).
+"""The Kittens side panel (KIT-13, KIT-54, KIT-55).
 
 One panel in the 3D view's sidebar (tab "Kittens") with big buttons: the "Open Kittens workspace" button, the
-"Save model" box (folder, name, hand-edited checkbox, save button and how-to), then one box per tool section the
-registry reports (``core/registry.py`` → ``sections()``), each tool as a big button with its short how-to text
-underneath, wrapped to the sidebar's width so nothing is cut off. A tool file only has to say which section it
-belongs to – the panel needs no change for a new tool.
+"Open model" box with the file browser button (KIT-55), the "Save model" box (folder, name, hand-edited checkbox,
+save button and how-to), then one box per tool section the registry reports (``core/registry.py`` →
+``sections()``), each tool as a big button with its short how-to text underneath, wrapped to the sidebar's width so
+nothing is cut off. A tool file only has to say which section it belongs to – the panel needs no change for a new
+tool.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from .workspace import OPEN_WORKSPACE_ID, PANEL_CATEGORY
 BUTTON_HEIGHT = 1.6
 HOW_TO_WIDTH = 30  # characters per line when the sidebar width is unknown (tests, headless)
 SKINNIEST_PANEL = 60  # narrower than this and the sidebar keeps the default text width
+OPEN_BOX_TITLE = "Open model"
+OPEN_HOW_TO = "Pick a .glb or .blend file. A model with an editable .blend source opens from that source."
 SAVE_BOX_TITLE = "Save model"
 SAVE_HOW_TO = (
     "The open file is saved under the new name and folder from then on. "
@@ -31,10 +34,13 @@ SAVE_PANEL_ID = "kittens.save_model_from_panel"
 
 __all__ = [
     "PANEL_CATEGORY",
+    "OPEN_BOX_TITLE",
+    "OPEN_HOW_TO",
     "KITTENS_PT_main",
     "KittensSaveSettings",
     "KITTENS_OT_save_model_from_panel",
     "SAVE_PANEL_ID",
+    "draw_open_box",
     "draw_save_box",
     "draw_sections",
     "draw_workspace_button",
@@ -135,6 +141,16 @@ def _on_model_opened(scene) -> None:
 def _on_file_loaded(*_args) -> None:
     """Clear transient Save state when Blender loads a file (File > Open, opening a source)."""
     reset_save_transients()
+
+
+def draw_open_box(layout) -> None:
+    """Draw the big Open model button with its short how-to text."""
+    box = layout.box()
+    box.label(text=OPEN_BOX_TITLE)
+    column = box.column(align=True)
+    column.scale_y = BUTTON_HEIGHT
+    column.operator(open_model.OPEN_MODEL_ID, icon="FILEBROWSER", text="Open model")
+    draw_how_to(box, OPEN_HOW_TO)
 
 
 def draw_save_box(layout, context=None) -> None:
@@ -248,6 +264,7 @@ class KITTENS_PT_main(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         draw_workspace_button(layout)
+        draw_open_box(layout)
         draw_save_box(layout, context)
         sections = registry.sections()
         if not sections:

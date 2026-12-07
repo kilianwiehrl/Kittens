@@ -20,6 +20,7 @@ SIGNATURES = {
     "kittens.core.open_model": {
         "find_source": ["model_path", "profile", "settings"],
         "open_model": ["path", "profile", "settings"],
+        "start_folder": ["settings"],
     },
     "kittens.core.save_model": {
         "is_protected": ["name", "profile", "settings"],
