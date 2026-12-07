@@ -94,7 +94,8 @@ def _local_paths(root: Path) -> list[str]:
     settings_file = root / "modeler.local.json"
     if settings_file.is_file():
         try:
-            settings = json.loads(settings_file.read_text(encoding="utf-8"))
+            # utf-8-sig: a byte-order mark (Windows PowerShell 5.1 writes one) must not hide the paths from the scan.
+            settings = json.loads(settings_file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             settings = None
         if isinstance(settings, dict):
