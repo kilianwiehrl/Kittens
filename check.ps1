@@ -11,10 +11,15 @@
   the game's own .glb is compared with it for bounds, markers and bones; the game build may bake the source's
   mesh, so its vertices and materials can differ on purpose.
 
-  The full result list is written to reports\check-results.json (git-ignored) and every difference is printed.
-  The exit code is 0 when every model matches; 1 when a model differs, or Blender/settings cannot be used; 2 when
-  the check cannot start (no profile, game project or matching model). The game project is never written to -
-  only the temp folder gets copies, and it is deleted afterwards.
+  The full result list is written to reports\check-results.json and a readable report to
+  reports\check-<date>.md (both git-ignored): totals, then one line per failure. Known exceptions in
+  check\exceptions.txt (model | check | reason) are still listed but do not fail the run; an entry without a
+  reason stops the check. Every difference is printed.
+
+  The exit code is 0 when every model matches or only known exceptions remain; 1 when a model differs, or
+  Blender/settings cannot be used; 2 when the check cannot start (no profile, game project, matching model or a
+  broken exceptions list). The game project is never written to - only the temp folder gets copies, and it is
+  deleted afterwards.
 
   Blender comes from -Blender, else KITTENS_BLENDER, else "blender" in the settings file, else the same search as
   install.ps1 (Blender 5.2). The settings file is this folder's modeler.local.json unless -Settings names another.
@@ -37,6 +42,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+$reports = Join-Path $root "reports"
+New-Item -ItemType Directory -Path $reports -Force | Out-Null
+$results = Join-Path $reports "check-results.json"
+# A failed run must not leave an older same-day report that looks like this run's result. The Python side uses
+# the UTC day for the report name, so remove that file here before any setup check can exit.
+$report = Join-Path $reports ("check-" + [DateTime]::UtcNow.ToString("yyyy-MM-dd") + ".md")
+foreach ($stale in @($results, $report)) {
+    if (Test-Path -LiteralPath $stale) {
+        Remove-Item -LiteralPath $stale -Force -ErrorAction Stop
+    }
+}
 # An explicitly named settings file must exist: falling back to another file could check the wrong game.
 $settingsGiven = $PSBoundParameters.ContainsKey("Settings") -and ($Settings.Trim() -ne "")
 if (-not $Settings) { $Settings = Join-Path $root "modeler.local.json" }
@@ -68,10 +84,6 @@ else {
 
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("kittens-check-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $temp | Out-Null
-$reports = Join-Path $root "reports"
-New-Item -ItemType Directory -Path $reports -Force | Out-Null
-$results = Join-Path $reports "check-results.json"
-Remove-Item -LiteralPath $results -Force -ErrorAction SilentlyContinue
 
 $arguments = @(
     "--background", "--factory-startup", "--python-exit-code", "1",

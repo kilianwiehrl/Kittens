@@ -14,9 +14,11 @@
 5. when a source was opened, also compares the game's own ``.glb`` with that source for bounds, markers and bones,
    so a stale or accidentally scaled game copy fails the check too (the game build may bake the source's mesh).
 
-The result list (``model, check, expected, found, passed``) is written as JSON for the report (KIT-20); every
-difference is printed. A difference makes Blender exit 1; a setup problem (no settings, profile, game project or
-models) exits 2. ``--godot`` calls ``check/godot_import.py`` after the model checks; KIT-21 fills that stub in.
+The result list (``model, check, expected, found, passed``) is written as JSON and as a readable Markdown report
+(``reports/check-<date>.md``) with the totals and one line per failure. Failures listed in
+``check/exceptions.txt`` are known: they stay in the report but do not make the run fail. A difference makes
+Blender exit 1; a setup problem (no settings, profile, game project, models or a broken exceptions file) exits 2.
+``--godot`` calls ``check/godot_import.py`` after the model checks; KIT-21 fills that stub in.
 
 Run it through ``check.ps1``; it is not a Blender add-on operator and needs no registered tool.
 
@@ -27,9 +29,12 @@ JSON shape::
       "game_project": "...",
       "filter": "",
       "generated_at": "...",
-      "models": [{"model": "...", "path": "...", "passed": true, "checks": 17, "failures": 0}],
-      "results": [{"model": "...", "check": "...", "expected": "...", "found": "...", "passed": true}],
-      "summary": {"models": 0, "passed": 0, "failed": 0, "checks": 0, "differences": 0, "godot": false}
+      "models": [{"model": "...", "path": "...", "passed": true, "checks": 17, "failures": 0, "known": 0}],
+      "results": [{"model": "...", "check": "...", "expected": "...", "found": "...", "passed": true,
+                   "known": false}],
+      "summary": {"models": 0, "passed": 0, "failed": 0, "checks": 0, "differences": 0, "known": 0,
+                  "unresolved": 0, "global_failures": 0, "global_known": 0, "global_unresolved": 0,
+                  "result": "PASS", "godot": false}
     }
 """
 
@@ -50,6 +55,7 @@ for _path in (str(REPO_ROOT), str(CHECK_DIR)):
         sys.path.insert(0, _path)
 
 import compare  # noqa: E402
+import report  # noqa: E402
 from kittens.core import open_model  # noqa: E402
 from kittens.core import profiles as profiles_module  # noqa: E402
 from kittens.core import save_model  # noqa: E402
@@ -64,13 +70,14 @@ class CheckError(Exception):
 
 @dataclass
 class ModelRun:
-    """One checked model's summary for the report."""
+    """One checked model; ``passed`` means it does not block the run (a known-only model passes)."""
 
     model: str
     path: str
     passed: bool
     checks: int
     failures: int
+    known: int
 
 
 @dataclass
@@ -83,14 +90,20 @@ class RunResult:
     results: list[compare.CheckResult]
     model_runs: list[ModelRun]
     temp_dir: Path
+    known: dict[tuple[str, str], str]
+    report_path: Path
 
     @property
     def failures(self) -> list[compare.CheckResult]:
         return [result for result in self.results if not result.passed]
 
     @property
+    def unknown_failures(self) -> list[compare.CheckResult]:
+        return [row for row in self.failures if (row.model, row.check) not in self.known]
+
+    @property
     def exit_code(self) -> int:
-        return 1 if self.failures else 0
+        return 1 if self.unknown_failures else 0
 
 
 def run_check(
@@ -100,6 +113,7 @@ def run_check(
     filter: str = "",
     godot: bool = False,
     results_path: str | Path | None = None,
+    exceptions_path: str | Path | None = None,
     log=print,
 ) -> RunResult:
     """Check every model of ``profile`` and return the rows; see the module docstring.
@@ -107,7 +121,9 @@ def run_check(
     ``settings`` and ``profile`` default to the active ones from ``modeler.local.json``. ``temp_dir`` defaults to a
     new folder in the system temp; the caller removes it (``check.ps1`` does). ``filter`` keeps only models whose
     id contains that text (case-insensitive). The JSON result list is written to ``results_path``, default
-    ``<temp_dir>/check-results.json``.
+    ``<temp_dir>/check-results.json``. The Markdown report is written next to it as ``check-<date>.md``.
+    ``exceptions_path`` defaults to ``check/exceptions.txt``; a failure listed there is known and does not fail
+    the run.
     """
     settings = settings if settings is not None else settings_module.load()
     profile = profile if profile is not None else _active_profile(settings)
@@ -117,6 +133,8 @@ def run_check(
             "The game project from the settings file is not a folder. Set \"game_project\" in modeler.local.json "
             "or pass -Settings to check.ps1."
         )
+    exceptions = report.load_exceptions(exceptions_path)
+    known = report.known_reasons(exceptions)
     temp = Path(temp_dir) if temp_dir is not None else Path(tempfile.mkdtemp(prefix="kittens-check-"))
     temp.mkdir(parents=True, exist_ok=True)
 
@@ -146,42 +164,63 @@ def run_check(
         results.extend(rows)
         if saved_model is not None:
             saved_models.append(saved_model)
-        failures = sum(1 for row in rows if not row.passed)
+        failures = [row for row in rows if not row.passed]
+        unresolved = [row for row in failures if (row.model, row.check) not in known]
         model_runs.append(
             ModelRun(
                 model=model,
                 path=_relative(path, game),
-                passed=failures == 0,
+                passed=not unresolved,
                 checks=len(rows),
-                failures=failures,
+                failures=len(failures),
+                known=len(failures) - len(unresolved),
             )
         )
-        log("PASS" if failures == 0 else f"FAIL ({failures} difference(s))")
+        if not failures:
+            log("PASS")
+        elif not unresolved:
+            log(f"KNOWN ({len(failures)} known difference(s))")
+        else:
+            log(f"FAIL ({len(unresolved)} difference(s), {len(failures) - len(unresolved)} known)")
 
     if godot:
-        results = _run_godot(saved_models, settings, temp, results, model_runs, log)
+        results = _run_godot(saved_models, settings, temp, results, log)
+    _apply_known(model_runs, results, known)
 
     failures = [result for result in results if not result.passed]
-    if failures:
-        log("")
-        log("== Failures")
-        current = None
-        for row in failures:
-            if row.model != current:
-                log(row.model)
-                current = row.model
-            log(f"  {row.check}: expected {row.expected}; found {row.found}")
+    known_failures = [row for row in failures if (row.model, row.check) in known]
+    unresolved = [row for row in failures if (row.model, row.check) not in known]
+    for title, rows in (("Known failures", known_failures), ("Failures", unresolved)):
+        if rows:
+            log("")
+            log(f"== {title}")
+            _print_rows(rows, log)
 
     passed_models = sum(1 for run in model_runs if run.passed)
     log("")
     log(
         f"== {len(model_runs)} model(s): {passed_models} passed, {len(model_runs) - passed_models} failed; "
-        f"{len(results)} check(s), {len(failures)} difference(s)"
+        f"{len(results)} check(s), {len(failures)} difference(s), {len(known_failures)} known"
     )
 
+    generated_at = datetime.now(timezone.utc)
     result_path = Path(results_path) if results_path is not None else temp / "check-results.json"
-    _write_results(result_path, profile, game, filter, godot, model_runs, results)
+    _write_results(result_path, profile, game, filter, godot, model_runs, results, known, generated_at)
+    report_file = result_path.parent / report.report_name(generated_at)
+    try:
+        report.write_report(
+            report_file,
+            profile.name,
+            [run.model for run in model_runs],
+            results,
+            known,
+            generated_at,
+            filter_text=filter,
+        )
+    except OSError as error:
+        raise CheckError(f"The report could not be written: {error}") from error
     log(f"== Results: {result_path}")
+    log(f"== Report: {report_file}")
     return RunResult(
         profile_id=profile.id,
         profile_name=profile.name,
@@ -189,6 +228,8 @@ def run_check(
         results=results,
         model_runs=model_runs,
         temp_dir=temp,
+        known=known,
+        report_path=report_file,
     )
 
 
@@ -249,10 +290,9 @@ def _run_godot(
     settings: settings_module.Settings,
     temp: Path,
     results: list[compare.CheckResult],
-    model_runs: list[ModelRun],
     log,
 ) -> list[compare.CheckResult]:
-    """Call the KIT-21 Godot step and fold its rows into the run."""
+    """Call the KIT-21 Godot step and add its rows to the run."""
     if not saved_models:
         log("== Godot: no saved copies to import")
         return results
@@ -262,16 +302,30 @@ def _run_godot(
         godot_rows = list(godot_import.check(saved_models, settings, temp))
     except Exception as error:  # noqa: BLE001 - a broken Godot step is a failed result, not a traceback
         godot_rows = [compare.failure("*", "godot", "the Godot import check runs", _error(error))]
-    by_model = {run.model: run for run in model_runs}
-    for row in godot_rows:
-        results.append(row)
-        run = by_model.get(row.model)
-        if run is not None:
-            run.checks += 1
-            if not row.passed:
-                run.failures += 1
-                run.passed = False
+    results.extend(godot_rows)
     return results
+
+
+def _apply_known(model_runs: list[ModelRun], results: list[compare.CheckResult], known) -> None:
+    """Recompute every model's counts after all rows (Godot included) and apply known exceptions."""
+    for run in model_runs:
+        rows = [row for row in results if row.model == run.model]
+        failed = [row for row in rows if not row.passed]
+        unresolved = [row for row in failed if (row.model, row.check) not in known]
+        run.checks = len(rows)
+        run.failures = len(failed)
+        run.known = len(failed) - len(unresolved)
+        run.passed = not unresolved
+
+
+def _print_rows(rows: list[compare.CheckResult], log) -> None:
+    """Print failure rows grouped by model, one line per row."""
+    current = None
+    for row in rows:
+        if row.model != current:
+            log(row.model)
+            current = row.model
+        log(f"  {row.check}: expected {row.expected}; found {row.found}")
 
 
 def _active_profile(settings: settings_module.Settings) -> profiles_module.Profile:
@@ -329,21 +383,36 @@ def _write_results(
     godot: bool,
     model_runs: list[ModelRun],
     results: list[compare.CheckResult],
+    known: dict[tuple[str, str], str],
+    generated_at: datetime,
 ) -> None:
-    failures = sum(1 for result in results if not result.passed)
+    failures = [result for result in results if not result.passed]
+    known_count = sum(1 for result in failures if (result.model, result.check) in known)
+    model_names = {run.model for run in model_runs}
+    global_failures = [result for result in failures if result.model not in model_names]
+    global_known = sum(1 for result in global_failures if (result.model, result.check) in known)
     document = {
         "profile": {"id": profile.id, "name": profile.name},
         "game_project": str(game),
         "filter": filter_text,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
         "models": [asdict(run) for run in model_runs],
-        "results": [asdict(result) for result in results],
+        "results": [
+            {**asdict(result), "known": not result.passed and (result.model, result.check) in known}
+            for result in results
+        ],
         "summary": {
             "models": len(model_runs),
             "passed": sum(1 for run in model_runs if run.passed),
             "failed": sum(1 for run in model_runs if not run.passed),
             "checks": len(results),
-            "differences": failures,
+            "differences": len(failures),
+            "known": known_count,
+            "unresolved": len(failures) - known_count,
+            "global_failures": len(global_failures),
+            "global_known": global_known,
+            "global_unresolved": len(global_failures) - global_known,
+            "result": "PASS" if known_count == len(failures) else "FAIL",
             "godot": godot,
         },
     }
@@ -377,7 +446,12 @@ def main(argv: list[str] | None = None) -> int:
             godot=options.godot,
             results_path=options.results,
         )
-    except (CheckError, settings_module.SettingsError, profiles_module.ProfileError) as error:
+    except (
+        CheckError,
+        report.ReportError,
+        settings_module.SettingsError,
+        profiles_module.ProfileError,
+    ) as error:
         print(f"Kittens model check: {error}", file=sys.stderr, flush=True)
         return 2
     return run.exit_code
