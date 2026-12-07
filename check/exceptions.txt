@@ -1,0 +1,12 @@
+# Known exceptions for the model check (KIT-20).
+#
+# One entry per line, three fields separated by "|":
+#     model | check | reason
+#
+# The model and check must match a report row exactly. The reason is required; an entry without one stops the
+# check. A matching failure is still listed in reports/check-<date>.md but is marked known and does not fail the
+# run. Add an entry only for a difference that is understood and deliberately accepted.
+#
+# Examples:
+# test/props/crate | saved glb.size | the game build scales this crate on purpose
+# test/people/rigged | game.bones | the game build drops the helper bones
