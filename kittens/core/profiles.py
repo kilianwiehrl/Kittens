@@ -67,7 +67,7 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
 
     Reads ``<profiles_dir>/<profile_id>/profile.json`` (``profiles_dir`` defaults to :data:`PROFILES_DIR`), checks
     it and fills every field. A missing profile, bad JSON, a missing required key or a wrong type raises
-    :class:`ProfileError` with a clear message.
+    :class:`ProfileError` with a clear message. The file is UTF-8 with or without a byte-order mark (KIT-57).
     """
     _check_id(profile_id)
     base = Path(profiles_dir) if profiles_dir is not None else PROFILES_DIR
@@ -78,7 +78,7 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
         hint = f" Known profiles: {', '.join(known)}." if known else ""
         raise ProfileError(f"Profile '{profile_id}' not found: {file} has no {PROFILE_FILE}.{hint}")
     try:
-        data = json.loads(file.read_text(encoding="utf-8"))
+        data = json.loads(file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
         raise ProfileError(f"Profile '{profile_id}': cannot read {file}: {error}") from error
     if not isinstance(data, dict):

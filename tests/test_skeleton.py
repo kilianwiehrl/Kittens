@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""KIT-11: the skeleton imports and registers, the stubs keep their signatures, the settings file is read."""
+"""KIT-11: the skeleton imports and registers, the stubs keep their signatures, the settings file is read.
 
+KIT-57: the settings and profile JSON files load with or without a UTF-8 byte-order mark; broken JSON still errors.
+"""
+
+import codecs
 import importlib
 import inspect
 import json
@@ -9,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_private  # noqa: E402
 import helpers  # noqa: E402
 
 # The plug points other issues fill in. Their parameter names are the contract: a later issue replaces the body,
@@ -60,6 +65,18 @@ def _write(name, data):
     return path
 
 
+def _write_bom(name, data):
+    """Write ``data`` as UTF-8 with a byte-order mark (what Windows PowerShell 5.1 and some editors write)."""
+    path = helpers.temp_dir() / name
+    text = data if isinstance(data, str) else json.dumps(data)
+    path.write_bytes(codecs.BOM_UTF8 + text.encode("utf-8"))
+    return path
+
+
+def _values(loaded):
+    return (loaded.blender, loaded.godot, loaded.game_project, loaded.profile, loaded.extra)
+
+
 def test_settings_read_from_given_file():
     settings = importlib.import_module("kittens.core.settings")
     path = _write("good.json", {"blender": "b.exe", "game_project": "game", "profile": "st_operators", "new": 1})
@@ -81,6 +98,49 @@ def test_settings_from_environment_variable():
             del os.environ[settings.ENV_VAR]
         else:
             os.environ[settings.ENV_VAR] = old
+
+
+def test_settings_load_the_same_with_and_without_a_bom():
+    settings = importlib.import_module("kittens.core.settings")
+    values = {"blender": "b.exe", "godot": "g.exe", "game_project": "game", "profile": "st_operators", "new": 1}
+    plain = settings.load(_write("bom_plain.json", values))
+    bom_file = _write_bom("bom.json", values)
+    with_bom = settings.load(bom_file)
+    assert _values(with_bom) == _values(plain), (with_bom, plain)
+    assert with_bom.source == bom_file
+
+
+def test_settings_with_a_bom_and_broken_json_still_error():
+    settings = importlib.import_module("kittens.core.settings")
+    path = _write_bom("bom_bad.json", "{ not json")
+    try:
+        settings.load(path)
+    except settings.SettingsError as error:
+        assert path.name in str(error), error
+        assert str(error).startswith("Cannot read settings file"), error
+        assert "BOM" not in str(error), error  # the BOM is skipped; the JSON itself is the error
+    else:
+        raise AssertionError("a BOM must not hide broken JSON")
+
+
+def test_private_check_reads_a_bom_settings_file():
+    root = helpers.temp_dir() / "bom_private"
+    root.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"game_project": "C:/path/to/game"})
+    (root / "modeler.local.json").write_bytes(codecs.BOM_UTF8 + text.encode("utf-8"))
+    values = [value.replace("\\", "/").casefold() for value in check_private._local_paths(root)]
+    assert "c:/path/to/game" in values, values
+
+
+def test_profile_loads_through_a_bom():
+    profiles = importlib.import_module("kittens.core.profiles")
+    base = helpers.temp_dir() / "bom_profiles"
+    folder = base / "bom_profile"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"name": "Bom", "model_folders": ["models/*"]})
+    (folder / profiles.PROFILE_FILE).write_bytes(codecs.BOM_UTF8 + text.encode("utf-8"))
+    profile = profiles.load("bom_profile", base)
+    assert (profile.name, profile.model_folders) == ("Bom", ["models/*"])
 
 
 def test_settings_errors_are_clear():

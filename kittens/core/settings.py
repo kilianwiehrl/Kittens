@@ -10,6 +10,9 @@ only – never commit them. Where the file is looked for, first match wins:
 4. ``modeler.local.json`` in the repository root, when Kittens runs from its source folder (tests).
 
 No file found is not an error: :func:`load` returns empty settings and features that need a path say so.
+
+The file is read as UTF-8, with or without a byte-order mark: Windows PowerShell 5.1's ``UTF8`` encoding and
+some editors write one, and it must not break the setup (KIT-57).
 """
 
 from __future__ import annotations
@@ -72,7 +75,7 @@ def load(path: str | os.PathLike | None = None) -> Settings:
     """Read the settings file and return :class:`Settings`.
 
     ``path`` given but missing, bad JSON or a non-text value raise :class:`SettingsError` with the file name.
-    No file found at all returns empty ``Settings()``.
+    No file found at all returns empty ``Settings()``. A byte-order mark at the start of the file is ignored.
     """
     file = find_file(path)
     if file is None:
@@ -80,7 +83,7 @@ def load(path: str | os.PathLike | None = None) -> Settings:
     if not file.is_file():
         raise SettingsError(f"Settings file not found: {file}")
     try:
-        data = json.loads(file.read_text(encoding="utf-8"))
+        data = json.loads(file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
         raise SettingsError(f"Cannot read settings file {file}: {error}") from error
     if not isinstance(data, dict):
