@@ -13,7 +13,9 @@ project from the local settings; without a game project there is no source to fi
 Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
 workspace with the start-up file's or the source's own layout. The opened path is remembered on the scene so the
 Save model panel can start from it even when a GLB was imported into an unsaved file, and the panel is told at once
-(``add_opened_callback``) so its Save fields show the new file before the operator returns.
+(``add_opened_callback``) so its Save fields show the new file before the operator returns. That record is only a
+fallback for an unsaved GLB: it is never updated or cleared afterwards, so it can outlive its meaning inside a saved
+``.blend``. ``bpy.data.filepath`` always wins, and it alone fills the Save folder.
 """
 
 from __future__ import annotations
@@ -130,8 +132,10 @@ def remove_opened_callback(callback) -> None:
 def _remember_opened(path: Path) -> None:
     """Remember the opened path and tell the listeners; an imported GLB has no ``bpy.data.filepath``.
 
-    Save model starts from this record. Calling the listeners here (not only from the panel timer) means the
-    fields are filled as soon as the open operator returns.
+    The record is a fallback for an unsaved GLB only: it is neither updated nor cleared when the file is saved, so it
+    can stay behind in a saved ``.blend`` with a stale path. The panel lets ``bpy.data.filepath`` win and fills its
+    folder only from a saved ``.blend``, never from this record. Calling the listeners here (not only from the panel
+    timer) means the fields are filled as soon as the open operator returns.
     """
     scene = getattr(bpy.context, "scene", None)
     if scene is None:

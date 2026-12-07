@@ -23,7 +23,10 @@ BUTTON_HEIGHT = 1.6
 HOW_TO_WIDTH = 30  # characters per line when the sidebar width is unknown (tests, headless)
 SKINNIEST_PANEL = 60  # narrower than this and the sidebar keeps the default text width
 SAVE_BOX_TITLE = "Save model"
-SAVE_HOW_TO = "The open file is saved under the new name and folder from then on."
+SAVE_HOW_TO = (
+    "The open file is saved under the new name and folder from then on. "
+    "The .glb is written beside the .blend; putting it into the game comes with KIT-34."
+)
 SAVE_PANEL_ID = "kittens.save_model_from_panel"
 
 __all__ = [
@@ -82,21 +85,28 @@ def reset_save_transients(scene=None) -> None:
 
 
 def sync_save_fields(settings, scene=None) -> None:
-    """Start the folder and name from the open file whenever that file changes.
+    """Start the name from the open file, and the folder only from a saved ``.blend``.
+
+    An imported GLB has no ``bpy.data.filepath``, and its own folder is usually one of the game's model folders:
+    filling Folder from it would let one click on Save write a ``.blend`` into the game. So the name follows the
+    opened model, while the folder follows ``bpy.data.filepath`` only and stays empty until the user picks one.
+    Saving into the game's own layout is KIT-34.
 
     Blender 5.2 refuses writes to scene data during a panel draw, so this is called from the timer and right
     after a model is opened (:func:`_on_model_opened`); ``draw_save_box`` only reads the stored fields.
     """
     scene = scene if scene is not None else getattr(bpy.context, "scene", None)
-    current = bpy.data.filepath or _remembered_model(scene)
+    saved = bpy.data.filepath
+    current = saved or _remembered_model(scene)
     if current == settings.source:
         return
     settings.source = current
     settings.last_error = ""  # a refusal belongs to the file it was made for
     if current:
         path = Path(current)
-        settings.folder = str(path.parent)
         settings.name = path.stem
+        # Only a saved .blend fills the folder; a GLB's folder is the game's model folder.
+        settings.folder = str(path.parent) if saved else ""
     else:
         settings.folder = ""
         settings.name = ""

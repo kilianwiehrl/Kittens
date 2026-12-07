@@ -92,7 +92,9 @@ def test_panel_draws_the_save_box_fields_checkbox_button_and_how_to():
         assert ("prop", settings, "name", "Name") in record, record
         assert ("prop", settings, "hand_edited", "I edited this by hand") in record, record
         assert ("operator", SAVE_ID, "Save model") in record, record
-        assert "from then on" in " ".join(labels(record)), record
+        shown = " ".join(labels(record))
+        assert "from then on" in shown, record
+        assert "beside the .blend" in shown and "KIT-34" in shown, record
         assert panel.KittensSaveSettings.bl_rna.properties["folder"].subtype == "DIR_PATH"
     finally:
         kittens.unregister()
@@ -151,15 +153,83 @@ def test_save_fields_initialize_immediately_when_a_glb_is_opened():
         assert result == {"FINISHED"}, result
         assert bpy.data.filepath == "", "a GLB import must not create a Blender file path"
         assert bpy.context.scene.get("kittens_opened_model") == str(model)
-        # No timer call here: opening the model fills the fields before the operator returns.
+        # No timer call here: opening the model fills the name before the operator returns. The folder stays empty:
+        # the GLB's own folder is the game's model folder, and one click must never save a .blend there.
         settings = bpy.context.scene.kittens_save
-        assert settings.folder == str(model.parent), settings.folder
+        assert settings.folder == "", settings.folder
         assert settings.name == model.stem, settings.name
+        panel._timer_sync()
+        assert settings.folder == "", "the timer must not fill Folder from the GLB either"
+        picked = helpers.temp_dir() / "picked_folder"
+        settings.folder = str(picked)
+        panel._timer_sync()
+        assert settings.folder == str(picked), "a folder the user picked must survive the timer"
         record = []
         panel.draw_save_box(FakeLayout(record), bpy.context)
         assert ("prop", settings, "name", "Name") in record, record
+
+        settings.folder = ""
+        try:
+            bpy.ops.kittens.save_model_from_panel()
+        except RuntimeError as error:
+            assert "Choose a folder" in str(error), error
+        else:
+            raise AssertionError("an imported GLB was saved without a folder")
+        assert not picked.exists(), "a refused save must not create the folder"
     finally:
         kittens.unregister()
+
+
+def test_a_folder_inside_the_game_model_folders_is_refused():
+    game = helpers.temp_dir() / "panel_game_folder_game"
+    model_folder = game / "game/modules/shooter/models/monsters"
+    model_folder.mkdir(parents=True)
+    settings_file = helpers.temp_dir() / "panel_game_folder_settings.json"
+    settings_file.write_text(
+        json.dumps({"game_project": str(game), "profile": "st_operators"}), encoding="utf-8"
+    )
+    old = os.environ.get(settings_module.ENV_VAR)
+    os.environ[settings_module.ENV_VAR] = str(settings_file)
+    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    kittens = helpers.kittens()
+    kittens.register()
+    settings = bpy.context.scene.kittens_save
+    settings.name = "panel_game_model"
+    settings.source = bpy.data.filepath
+    try:
+        for folder in (model_folder, model_folder / "sub"):
+            settings.folder = str(folder)
+            settings.hand_edited = True
+            try:
+                bpy.ops.kittens.save_model_from_panel()
+            except RuntimeError as error:
+                shown = str(error)
+            else:
+                raise AssertionError(f"a folder inside the game was saved: {folder}")
+            assert "game's model folder" in shown, shown
+            assert "KIT-34" in shown, shown
+            assert not (folder / "panel_game_model.blend").exists(), folder
+            assert not (folder / "panel_game_model.glb").exists(), folder
+            assert settings.hand_edited is False, "a refused save must clear a ticked checkbox"
+            assert "game's model folder" in settings.last_error, settings.last_error
+        assert not (model_folder / "sub").exists(), "a refused save must not create the folder"
+
+        # A folder outside the game project that merely looks like the game's layout is allowed.
+        outside = helpers.temp_dir() / "panel_game_folder_out" / "game/modules/shooter/models/monsters"
+        settings.folder = str(outside)
+        settings.hand_edited = True
+        result = bpy.ops.kittens.save_model_from_panel()
+        assert result == {"FINISHED"}, result
+        assert (outside / "panel_game_model.blend").is_file()
+        assert (outside / "panel_game_model.glb").is_file()
+        assert settings.last_error == "", settings.last_error
+    finally:
+        kittens.unregister()
+        if old is None:
+            os.environ.pop(settings_module.ENV_VAR, None)
+        else:
+            os.environ[settings_module.ENV_VAR] = old
 
 
 def test_unregister_stops_filling_the_save_fields_on_open():

@@ -5,7 +5,9 @@ Saving writes two files into the chosen folder: ``<name>.blend`` (the source the
 ``<name>.glb`` (what the game loads). The glTF export follows the profile: +Y up, metres (a profile in centimetres or
 millimetres is converted back to its own units), visible objects only, modifiers applied, and markers (empties such as
 ``Muzzle`` and ``Grip``) kept as nodes. A model on the profile's protected list (St. Operators:
-``tools/models/hand_edited.txt``) is refused unless "I edited this by hand" is ticked.
+``tools/models/hand_edited.txt``) is refused unless "I edited this by hand" is ticked. A folder inside one of the
+profile's ``model_folders`` under the game project is refused too: one click must never put a ``.blend`` next to the
+game's models; saving into the game's own layout is KIT-34.
 
 This module also holds the "Save model" operator, with that checkbox. The panel's Save box (``ui/panel.py``,
 KIT-54) calls :func:`save_model` with its folder, name and checkbox.
@@ -13,6 +15,7 @@ KIT-54) calls :func:`save_model` with its folder, name and checkbox.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,9 +91,11 @@ def save_model(
     """Save the current scene as ``<target_dir>/<name>.blend`` and export ``<target_dir>/<name>.glb``.
 
     ``name`` defaults to the open file's name. A protected model (:func:`is_protected`) raises
-    :class:`ProtectedModelError` unless ``hand_edited`` is True. ``profile`` and ``settings`` default to the active
-    ones. The glTF export needs a +Y-up profile; other up axes are refused instead of writing a model lying on its
-    side. The .blend is saved before the export, so the source survives an export error.
+    :class:`ProtectedModelError` unless ``hand_edited`` is True. A folder inside the game project's model folders
+    raises :class:`SaveError` before anything is written: saving into the game's own layout is KIT-34. ``profile``
+    and ``settings`` default to the active ones. The glTF export needs a +Y-up profile; other up axes are refused
+    instead of writing a model lying on its side. The .blend is saved before the export, so the source survives an
+    export error.
     """
     settings = _resolve_settings(settings)
     profile = _resolve_profile(profile, settings)
@@ -103,7 +108,7 @@ def save_model(
             'Tick "I edited this by hand" to overwrite it.'
         )
 
-    target = _target_dir(target_dir)
+    target = _target_dir(target_dir, profile, settings)
     blend_path = target / f"{model_name}.blend"
     glb_path = target / f"{model_name}.glb"
     _save_blend(blend_path)
@@ -162,10 +167,20 @@ def _model_name(name: str | None) -> str:
     return cleaned
 
 
-def _target_dir(target_dir: str | os.PathLike) -> Path:
+def _target_dir(
+    target_dir: str | os.PathLike,
+    profile: Profile | None = None,
+    settings: Settings | None = None,
+) -> Path:
     if not str(target_dir).strip():
         raise SaveError("Choose a folder to save the model in")
     target = Path(target_dir)
+    game_folder = _game_model_folder(target, profile, settings)
+    if game_folder:
+        raise SaveError(
+            f"This folder is inside the game's model folder '{game_folder}'. "
+            "Choose a folder outside the game's model folders; saving into the game comes with KIT-34."
+        )
     try:
         target.mkdir(parents=True, exist_ok=True)
     except OSError as error:
@@ -173,6 +188,39 @@ def _target_dir(target_dir: str | os.PathLike) -> Path:
     if not target.is_dir():
         raise SaveError(f"Not a folder: {target}")
     return target
+
+
+def _game_model_folder(target: Path, profile: Profile | None, settings: Settings | None) -> str:
+    """Return the game model folder that holds ``target`` (relative to the game project), or "".
+
+    ``target`` lies inside a model folder when its first path parts below the game project match one of the
+    profile's ``model_folders`` patterns (``*`` matches one folder name), so the model folder itself and every
+    folder below it are refused. Paths are compared with :func:`os.path.normcase` because Windows accepts any
+    casing. A folder outside the game project, or a game project without a profile, matches nothing.
+    """
+    game = settings.game_project_path if settings is not None else None
+    if profile is None or game is None or not profile.model_folders:
+        return ""
+    parts = _relative_parts(target, game)
+    if parts is None:
+        return ""
+    for pattern in profile.model_folders:
+        wanted = Path(pattern).parts
+        if len(parts) >= len(wanted) and all(
+            fnmatch.fnmatchcase(given, os.path.normcase(expected)) for expected, given in zip(wanted, parts)
+        ):
+            return "/".join(parts[: len(wanted)])
+    return ""
+
+
+def _relative_parts(path: Path, root: Path) -> tuple[str, ...] | None:
+    """Return ``path``'s parts below ``root`` (any casing on Windows), or None when it is outside."""
+    try:
+        resolved = Path(os.path.normcase(str(path.resolve())))
+        base = Path(os.path.normcase(str(root.resolve())))
+        return resolved.relative_to(base).parts
+    except (OSError, ValueError):
+        return None
 
 
 def _save_blend(path: Path) -> None:
