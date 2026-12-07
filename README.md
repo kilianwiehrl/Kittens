@@ -17,7 +17,8 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
 
 ## Requirements
 
-- **Blender 5.2** or newer (Kittens is a Blender extension).
+- **Blender 5.2** or newer (Kittens is a Blender extension). The installer's search takes only 5.2; name a
+  newer Blender with `-Blender`, `KITTENS_BLENDER` or `"blender"`.
 - **Windows** with PowerShell for `install.ps1` and `tests\run.ps1`. The add-on itself is plain Blender Python.
 
 ## Install
@@ -29,8 +30,9 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
    Copy-Item modeler.local.example.json modeler.local.json
    ```
 
-   Open `modeler.local.json` in a text editor and set `"blender"` to your `blender.exe`. To work on a game project,
-   also set `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`),
+   Open `modeler.local.json` in a text editor and set `"blender"` to your `blender.exe` – or make it empty
+   (`"blender": ""`) and let `install.ps1` find Blender itself (next step). To work on a game project, also set
+   `"game_project"` to its root folder and `"profile"` to the profile's id (St. Operators: `st_operators`),
    replacing the example's placeholder paths (or making them empty) – with an empty profile Kittens opens plain
    `.glb` files and checks no protected list. `modeler.local.json` is git-ignored – machine paths never go into
    tracked files.
@@ -42,13 +44,25 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
 
    The script builds the extension, installs it into Blender's own user extensions folder, enables it and points its
    **Settings file** preference at this folder's `modeler.local.json`. Running it again updates the installed copy.
-   If Blender is not in `modeler.local.json`, name it once:
+
+   Blender comes from `-Blender`, else the environment variable `KITTENS_BLENDER`, else `"blender"` in
+   `modeler.local.json`; a path given there is used as given. With none of them the script looks for Blender **5.2**
+   by itself, in this order:
+
+   1. the standard install folders – `Program Files\Blender Foundation\Blender 5.2\blender.exe` and Steam's
+      `steamapps\common\Blender` in every library it uses;
+   2. the program registered for `.blend` files (your Windows file association);
+   3. `blender.exe` on `PATH`.
+
+   Only Blender 5.2 counts; of several 5.2 installs it takes the newest. It prints which Blender it uses and where it
+   found it. If it finds none – or only another version – it says so and names the three ways to give the path:
 
    ```powershell
    .\install.ps1 -Blender "C:\path\to\blender.exe"
    ```
 
-   (Instead of the file you can set the environment variable `KITTENS_BLENDER` to the `blender.exe` path.)
+   (Or set the environment variable `KITTENS_BLENDER` to the `blender.exe` path, or put `"blender"` into
+   `modeler.local.json`.)
 4. Start Blender (restart it if it was open). Check **Edit → Preferences → Add-ons**: *Kittens* is in the list and
    ticked. Its preferences show the **Settings file** the installer set.
 
@@ -67,7 +81,7 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 
 | Key | What it is |
 |---|---|
-| `blender` | Path of `blender.exe`, used by `install.ps1` and `tests\run.ps1`. |
+| `blender` | Path of `blender.exe` for `install.ps1` and `tests\run.ps1`; empty lets `install.ps1` search. |
 | `godot` | Path of the Godot console exe, for the import check after saving (later). |
 | `game_project` | Root folder of the game project the active profile works on. |
 | `profile` | Id of the active project profile, e.g. `st_operators`. |
@@ -76,7 +90,8 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 list. Empty values switch both off silently.
 
 With no settings file at all the add-on still opens models in metres and +Y up, without a source, and saves without
-the protected-list check. Only `install.ps1` and `tests\run.ps1` stop with an error.
+the protected-list check. `install.ps1` finds Blender by itself when the file has no `"blender"`; `tests\run.ps1`
+stops with an error instead, so a test run always uses the Blender you named.
 
 ## Open a model
 
@@ -200,6 +215,10 @@ panel.draw_sections(layout, sections)  # one box per section, big buttons
 `settings.load()` returns empty settings when no settings file is found; a path that is named but missing raises
 `SettingsError`.
 
+`find_blender.ps1` is the installer's side: `Resolve-KittensBlender` is what `install.ps1` calls, and
+`Find-Blender52` takes the folders, the `.blend` command line and the `PATH` folders as parameters, so
+`tests/test_find_blender.py` runs the search against a fake tree without a Blender install.
+
 Run the tests (one headless Blender per file, temp folder per file):
 
 ```powershell
@@ -212,7 +231,8 @@ Just one file:
 .\tests\run.ps1 -Filter open
 ```
 
-Machine paths for the tests come from `modeler.local.json` or `-Blender` / `KITTENS_BLENDER`, same as the installer.
+Machine paths for the tests come from `modeler.local.json` or `-Blender` / `KITTENS_BLENDER`; unlike `install.ps1`
+the runner does not search, so a test run never picks a Blender you did not name.
 
 Project profiles live in `kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in
 [`MODELER.md`](MODELER.md). The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.

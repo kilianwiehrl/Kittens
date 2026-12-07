@@ -9,7 +9,10 @@
   modeler.local.json (if it exists), so Kittens finds the local settings.
 
   Blender is taken from -Blender, else the environment variable KITTENS_BLENDER, else "blender" in
-  modeler.local.json.
+  modeler.local.json; such a path is used as given. With none of them the script looks for Blender 5.2 in the
+  standard install folders (Program Files\Blender Foundation\Blender 5.2 and Steam's steamapps\common\Blender, in
+  every library Steam uses), then at the program registered for .blend files, then at blender.exe on PATH. Only 5.2
+  counts; of several installs it takes the newest and prints which one and where it found it.
 
 .EXAMPLE
   .\install.ps1
@@ -27,13 +30,26 @@ $repo = "user_default"
 $package = "bl_ext.$repo.kittens"
 
 if (-not $Settings) { $Settings = Join-Path $root "modeler.local.json" }
-if (-not $Blender) { $Blender = $env:KITTENS_BLENDER }
-if (-not $Blender -and (Test-Path $Settings)) {
-    $Blender = (Get-Content $Settings -Raw -Encoding UTF8 | ConvertFrom-Json).blender
+. (Join-Path $root "find_blender.ps1")
+
+$found = $null
+try {
+    $found = Resolve-KittensBlender -Blender $Blender -Environment $env:KITTENS_BLENDER -SettingsFile $Settings
 }
-if (-not $Blender -or -not (Test-Path $Blender)) {
-    Write-Error "Blender not found. Pass -Blender, set KITTENS_BLENDER, or put `"blender`" into modeler.local.json."
+catch {
+    Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1
+}
+if (-not $found.Path) {
+    Write-Host (Get-BlenderProblemMessage $found) -ForegroundColor Red
+    exit 1
+}
+$Blender = $found.Path
+if ($found.Explicit) {
+    Write-Host "== Blender: $Blender (from $($found.Source))"
+}
+else {
+    Write-Host "== Blender: $($found.Version) from $($found.Source): $Blender"
 }
 
 function Invoke-Blender {
