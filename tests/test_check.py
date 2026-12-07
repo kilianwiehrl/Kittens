@@ -387,18 +387,13 @@ def test_a_second_scene_does_not_animate_the_game_glb():
     assert (animations.expected, animations.found) == ("0", "0"), animations
 
 
-def test_the_godot_step_is_a_stub_and_does_not_fail_the_run():
-    root, profile, local = _game("godot_stub")
-    run = _run("godot_stub", root, profile, local, godot=True)
-    assert not run.failures, _failure_text(run)
-    assert run.exit_code == 0
+def test_the_godot_step_fails_when_no_godot_is_configured():
+    root, profile, local = _game("godot_missing")
+    run = _run("godot_missing", root, profile, local, godot=True)
 
-    stub_rows = [row for row in run.results if row.check == "godot.import (skipped)"]
-    assert len(stub_rows) == 1 and stub_rows[0].model == "*", stub_rows
-    assert stub_rows[0].passed and "KIT-21" in stub_rows[0].found, stub_rows
-
-    direct = godot_import.check([], settings_module.Settings(), helpers.temp_dir())
-    assert len(direct) == 1 and direct[0].check == "godot.import (skipped)" and "KIT-21" in direct[0].found
+    assert _failure_set(run) == {("*", "godot")}, _failure_text(run)
+    assert '"godot"' in run.failures[0].found, run.failures[0]
+    assert run.exit_code == 1
 
 
 def test_godot_rows_are_folded_into_the_run():
