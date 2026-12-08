@@ -10,3 +10,8 @@
 # Examples:
 # test/props/crate | saved glb.size | the game build scales this crate on purpose
 # test/people/rigged | game.bones | the game build drops the helper bones
+#
+# 2026-12-08 (KIT-22): the full run with -Godot over all 97 St. Operators models found no differences, so the
+# list is still empty. 32 of them - the monster animation clips (giant_scorpion_aim, inugami_run, ...) and
+# person_test - have no .blend of their own: the source rule looks for <name>.blend, which only the base
+# models have. Those 32 run their saved-copy and Godot rows only, without the game.* rows.
