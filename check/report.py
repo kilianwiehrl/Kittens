@@ -11,7 +11,8 @@ The exceptions file has one entry per line, three fields separated by ``|``::
     model | check | reason
 
 ``model`` and ``check`` must match the report row exactly; ``reason`` may contain ``|``. Blank lines and lines
-starting with ``#`` are skipped. The shipped file has only comments; add a real entry only with a reason.
+starting with ``#`` are skipped, so the shipped file can explain its entries in comments; add an entry only
+with a reason.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ def load_exceptions(path: str | Path | None = None) -> list[KnownException]:
     """Read the known-exceptions file; ``path=None`` uses the file next to this module.
 
     A missing file is a :class:`ReportError` naming it: the list is part of the check, like the settings file. The
-    repository ships an empty list, so a normal run always has one.
+    repository ships the game's known gaps, so a normal run always reads one.
     """
     source = Path(path) if path is not None else DEFAULT_EXCEPTIONS
     if not source.is_file():

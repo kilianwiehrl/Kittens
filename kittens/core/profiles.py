@@ -36,6 +36,7 @@ class Profile:
     root: Path  # the profile's folder (hook scripts are relative to it)
     model_folders: list[str] = field(default_factory=list)  # globs relative to the game project, e.g. "game/modules/*/models/*"
     source_rules: list[dict] = field(default_factory=list)  # how to find a model's editable .blend source
+    base_rules: list[dict] = field(default_factory=list)  # how a clip finds the base model it is checked against
     icon_folder: str = ""  # pattern for preview icons, relative to the game project
     units: str = "METERS"
     up_axis: str = "+Y"  # axis "up" in the exported .glb
@@ -86,6 +87,7 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
 
     model_folders = _required_texts(data, "model_folders", profile_id)
     source_rules = _source_rules(data, profile_id)
+    base_rules = _base_rules(data, profile_id)
     icon_folder = _optional_text(data, "icon_folder", profile_id)
     protected_list = _optional_text(data, "protected_list", profile_id)
     hooks = _text_map(data, "hooks", profile_id)
@@ -104,6 +106,7 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
         root=root,
         model_folders=model_folders,
         source_rules=source_rules,
+        base_rules=base_rules,
         icon_folder=icon_folder,
         units=_optional_text(data, "units", profile_id, "METERS"),
         up_axis=_optional_text(data, "up_axis", profile_id, "+Y", AXES),
@@ -169,6 +172,14 @@ def _text_map(data: dict, key: str, profile_id: str) -> dict[str, str]:
     return {name: _text(target, f"{key}.{name}", profile_id) for name, target in value.items()}
 
 
+def _text_list(rule: dict, key: str, entry: str, profile_id: str) -> list[str]:
+    """An optional list of non-empty texts in a rule, such as the ``kinds`` it applies to."""
+    value = rule.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ProfileError(f"Profile '{profile_id}': {entry}: '{key}' must be a list of texts")
+    return [item.strip() for item in value]
+
+
 def _source_rules(data: dict, profile_id: str) -> list[dict]:
     if "source_rules" not in data:
         return []
@@ -184,16 +195,46 @@ def _source_rules(data: dict, profile_id: str) -> list[dict]:
                 f"Profile '{profile_id}': 'source_rules' entry {position} needs 'folder', "
                 'e.g. "tools/models/blend/{name}.blend"'
             )
-        kinds = rule.get("kinds", [])
-        if not isinstance(kinds, list) or not all(isinstance(kind, str) and kind.strip() for kind in kinds):
-            raise ProfileError(
-                f"Profile '{profile_id}': 'source_rules' entry {position}: 'kinds' must be a list of texts"
-            )
         rules.append(
             {
                 **rule,
                 "folder": _text(rule["folder"], "source_rules.folder", profile_id),
-                "kinds": [kind.strip() for kind in kinds],
+                "kinds": _text_list(rule, "kinds", f"'source_rules' entry {position}", profile_id),
+            }
+        )
+    return rules
+
+
+def _base_rules(data: dict, profile_id: str) -> list[dict]:
+    """``base_rules``: how a model that has no source of its own finds the base model it is checked against."""
+    if "base_rules" not in data:
+        return []
+    value = data.pop("base_rules")
+    if not isinstance(value, list):
+        raise ProfileError(f"Profile '{profile_id}': 'base_rules' must be a list of objects")
+    rules = []
+    for position, rule in enumerate(value, start=1):
+        if not isinstance(rule, dict):
+            raise ProfileError(f"Profile '{profile_id}': 'base_rules' entry {position} must be an object")
+        if "suffixes" not in rule:
+            raise ProfileError(
+                f"Profile '{profile_id}': 'base_rules' entry {position} needs 'suffixes', "
+                'e.g. ["_run", "_idle"]'
+            )
+        suffixes = rule.get("suffixes")
+        if (
+            not isinstance(suffixes, list)
+            or not suffixes
+            or not all(isinstance(suffix, str) and suffix.strip() for suffix in suffixes)
+        ):
+            raise ProfileError(
+                f"Profile '{profile_id}': 'base_rules' entry {position}: 'suffixes' must be a list of texts"
+            )
+        rules.append(
+            {
+                **rule,
+                "kinds": _text_list(rule, "kinds", f"'base_rules' entry {position}", profile_id),
+                "suffixes": [suffix.strip() for suffix in suffixes],
             }
         )
     return rules

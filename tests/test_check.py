@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """KIT-19: the model check opens, saves and compares every model of a profile.
 
-Three self-made models fill the two shapes a profile has: a crate (material and a ``Muzzle`` empty) and a rigged
-box (two bones, one action and a fake-user leftover action) have an editable ``.blend`` source and a game ``.glb``;
-a blob has only a game ``.glb``, with a material and an animated shape key. Together they exercise every row the
-check writes. The tests run the check in this Blender, not through ``check.ps1``, so no second Blender is started.
+Four self-made models fill the shapes a profile has: a crate (material and a ``Muzzle`` empty) and a rigged box
+(two bones, one action and a fake-user leftover action) have an editable ``.blend`` source and a game ``.glb``; a
+blob has a material and an animated shape key; a figure adds an animation-only clip
+(``fig_run``, no mesh of its own, KIT-22) that is checked against its base model. Together they exercise every
+row the check writes. The tests run the check in this Blender, not through ``check.ps1``, so no second Blender is
+started.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ SOURCED_CHECKS = {
     "saved glb.animations",
 }
 NO_SOURCE_CHECKS = {name for name in SOURCED_CHECKS if not name.startswith("game.")}
+CLIP_CHECKS = NO_SOURCE_CHECKS | {"base.bones", "base.animation bones"}
 
 
 def _profile(root: Path):
@@ -58,6 +61,7 @@ def _profile(root: Path):
         root=root,
         model_folders=["game/modules/*/models/*"],
         source_rules=[{"kinds": [], "folder": "tools/models/blend/{name}.blend"}],
+        base_rules=[{"kinds": [], "suffixes": ["_run"]}],
     )
 
 
@@ -162,7 +166,7 @@ def _make_rigged(root: Path):
 
 
 def _make_blob(root: Path):
-    """A glb-only model: no ``.blend`` source, a material and an animated shape key."""
+    """A model with a material and an animated shape key, and its own ``.blend`` source."""
     _fresh()
     bpy.ops.mesh.primitive_cube_add(size=1)
     body = bpy.context.object
@@ -178,15 +182,61 @@ def _make_blob(root: Path):
     bulge.value = 1.0
     bulge.keyframe_insert("value", frame=10)
     bpy.context.scene.frame_set(1)
+    source = root / SOURCE_FOLDER / "blob.blend"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(source))
     _export(root / MODEL_FOLDER / "props" / "blob.glb")
 
 
+def _two_bone_rig():
+    """An armature with the two bones every self-made rig here has, keyed on ``Root``."""
+    bpy.ops.object.armature_add(enter_editmode=True, location=(0, 0, 0))
+    rig = bpy.context.object
+    rig.name = "Rig"
+    edit_bones = rig.data.edit_bones
+    root_bone = edit_bones[0]
+    root_bone.name = "Root"
+    root_bone.head = (0, 0, 0)
+    root_bone.tail = (0, 0, 1)
+    spine = edit_bones.new("Spine")
+    spine.head = (0, 0, 1)
+    spine.tail = (0, 0, 2)
+    spine.parent = root_bone
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    rig.animation_data_create()
+    rig.animation_data.action = bpy.data.actions.new("Idle")
+    pose = rig.pose.bones["Root"]
+    pose.rotation_mode = "QUATERNION"
+    pose.keyframe_insert("rotation_quaternion", frame=1)
+    pose.rotation_quaternion = (0.9238795, 0.3826834, 0.0, 0.0)  # 45 degrees around X at frame 10
+    pose.keyframe_insert("rotation_quaternion", frame=10)
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    return rig
+
+
+def _make_clip(root: Path):
+    """A rigged base model with its source, and an animation-only clip of it: rig and one action, no mesh."""
+    _fresh()
+    _two_bone_rig()
+    source = root / SOURCE_FOLDER / "fig.blend"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(source))
+    _export(root / MODEL_FOLDER / "people" / "fig.glb")
+
+    _fresh()
+    _two_bone_rig()
+    _export(root / MODEL_FOLDER / "people" / "fig_run.glb")
+
+
 def _game(name: str):
-    """Make a throw-away game project with the three self-made models."""
+    """Make a throw-away game project with the self-made models."""
     root = helpers.temp_dir() / name
     _make_crate(root)
     _make_rigged(root)
     _make_blob(root)
+    _make_clip(root)
     return root, _profile(root), _settings(root)
 
 
@@ -226,6 +276,8 @@ def test_the_self_made_models_pass():
     run = _run("all_models", root, profile, local)
 
     assert set(run.models) == {
+        "test/people/fig",
+        "test/people/fig_run",
         "test/people/rigged",
         "test/props/blob",
         "test/props/crate",
@@ -237,7 +289,9 @@ def test_the_self_made_models_pass():
     # Every required comparison must be there: a removed row would otherwise leave the run green.
     assert _checks_for(run, "test/props/crate") == SOURCED_CHECKS
     assert _checks_for(run, "test/people/rigged") == SOURCED_CHECKS
-    assert _checks_for(run, "test/props/blob") == NO_SOURCE_CHECKS
+    assert _checks_for(run, "test/people/fig") == SOURCED_CHECKS
+    assert _checks_for(run, "test/props/blob") == SOURCED_CHECKS
+    assert _checks_for(run, "test/people/fig_run") == CLIP_CHECKS
 
     # The rigged source keeps its fake-user leftover action in the .blend but the .glb must have one animation.
     rigged_actions = next(
@@ -249,6 +303,28 @@ def test_the_self_made_models_pass():
             row for row in run.results if row.model == model and row.check == "saved glb.animations"
         ]
         assert animations and (animations[0].expected, animations[0].found) == ("1", "1"), animations
+
+
+def _break_clip_rig(path: Path):
+    """Rename a bone in a clip and export it back: a clip built from a different rig."""
+    _fresh()
+    bpy.ops.import_scene.gltf(filepath=str(path))
+    rig = next(obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE")
+    rig.data.bones["Spine"].name = "Spine2"
+    bpy.context.view_layer.update()
+    _export(path)
+
+
+def _drop_clip_animation(path: Path):
+    """Export a clip without its animation: an animation-only file with nothing to drive the rig."""
+    _fresh()
+    bpy.ops.import_scene.gltf(filepath=str(path))
+    for obj in bpy.context.scene.objects:
+        if obj.type == "ARMATURE":
+            obj.animation_data_clear()
+    for action in list(bpy.data.actions):
+        bpy.data.actions.remove(action)
+    _export(path)
 
 
 def _scale_game_model(path: Path, factor: float):
@@ -276,6 +352,59 @@ def test_a_scaled_game_copy_fails():
     run = _run("scaled_copy", root, profile, local)
 
     assert _failure_set(run) == {("test/props/crate", "game.size")}, _failure_text(run)
+    assert run.exit_code == 1
+
+
+def test_a_clip_is_compared_with_its_base_model():
+    root, profile, local = _game("clip_base")
+    run = _run("clip_base", root, profile, local)
+
+    assert not run.failures, _failure_text(run)
+    clip_rows = [row for row in run.results if row.model == "test/people/fig_run"]
+    assert {row.check for row in clip_rows} == CLIP_CHECKS, sorted(row.check for row in clip_rows)
+    assert not [row for row in clip_rows if row.check.startswith("game.")], "a clip has no game.* rows"
+    bones = next(row for row in clip_rows if row.check == "base.bones")
+    assert (bones.expected, bones.found) == ("2 bones", "2 bones"), bones
+    animated = next(row for row in clip_rows if row.check == "base.animation bones")
+    assert (animated.expected, animated.found) == ("1 bone", "2 bones"), animated
+    assert animated.passed, "an export may key more bones than the base's action does"
+
+
+def test_a_model_with_no_source_and_no_base_is_a_difference():
+    root, profile, local = _game("no_reference")
+    lonely = root / MODEL_FOLDER / "props" / "lonely.glb"
+    lonely.write_bytes((root / MODEL_FOLDER / "props" / "blob.glb").read_bytes())  # no source, no base
+
+    run = _run("no_reference", root, profile, local)
+
+    assert _failure_set(run) == {("test/props/lonely", "base.source")}, _failure_text(run)
+    assert _checks_for(run, "test/props/lonely") == NO_SOURCE_CHECKS | {"base.source"}
+    assert run.exit_code == 1
+    row = next(result for result in run.failures if result.model == "test/props/lonely")
+    assert (row.expected, row.found) == (
+        "a .blend source or a base model",
+        "none - the model is compared only with its own copy",
+    ), row
+
+
+def test_a_clip_from_a_different_rig_fails():
+    root, profile, local = _game("clip_rig")
+    _break_clip_rig(root / MODEL_FOLDER / "people" / "fig_run.glb")
+    run = _run("clip_rig", root, profile, local)
+
+    assert _failure_set(run) == {("test/people/fig_run", "base.bones")}, _failure_text(run)
+    assert run.exit_code == 1
+
+
+def test_a_clip_without_its_animation_fails():
+    root, profile, local = _game("clip_no_animation")
+    _drop_clip_animation(root / MODEL_FOLDER / "people" / "fig_run.glb")
+    run = _run("clip_no_animation", root, profile, local)
+
+    assert ("test/people/fig_run", "base.animation bones") in _failure_set(run), _failure_text(run)
+    assert ("test/people/fig_run", "base.bones") not in _failure_set(run), _failure_text(run)
+    row = next(result for result in run.failures if result.check == "base.animation bones")
+    assert (row.expected, row.found) == ("1 bone", "0 bones"), row
     assert run.exit_code == 1
 
 

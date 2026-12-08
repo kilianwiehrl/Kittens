@@ -35,6 +35,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-06 | Vehicles: only resize for now (the game has no vehicle system yet). |
 | 2026-12-06 | Licence: **GPL-2.0-or-later** (as usual for Blender add-ons that use Blender's Python API). |
 | 2026-12-06 | Public name **Kittens**; repository `github.com/kilianwiehrl/Kittens` (public). `main` is protected: changes only through pull requests, no force pushes, no deletion. |
+| 2026-12-08 | St. Operators' monster clips are **animation-only exports of their base model's `.blend`**; the profile's `base_rules` map them to it, and a model with neither a source nor a base is a `base.source` difference. |
 
 **Open – user to decide:** whether the St. Operators profile stays here or moves into the game repo before going
 public.
@@ -77,6 +78,7 @@ A profile lives in `kittens/profiles/<id>/profile.json`; its folder id is what `
 | `name` | yes | Display name, e.g. "St. Operators" |
 | `model_folders` | yes | Folder patterns relative to the game project, e.g. `game/modules/*/models/*` |
 | `source_rules` | no | How a model's editable `.blend` is found: list of `{"kinds": [...], "folder": "tools/models/blend/{name}.blend"}`; `kinds` empty means every kind |
+| `base_rules` | no | How a clip finds its base model: list of `{"kinds": [...], "suffixes": ["_run", "_idle"]}` – a model named `<base><suffix>` is checked against `<base>`'s source; `kinds` empty means every kind |
 | `icon_folder` | no | Pattern for preview pictures |
 | `units` | no | Unit of the model data, default `METERS` |
 | `up_axis` | no | Axis that is up in the exported `.glb`, default `+Y` |
@@ -97,7 +99,12 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
 - **Editable sources:** `tools/models/blend/<name>.blend` for every kind (weapons, buildings, people, monsters). Every
   model gets a `.blend` + a README how-to; **never overwrite guns listed in `tools/models/hand_edited.txt`**. How
-  models are made: `tools/models/README.md` and `tools/models/briefs/`.
+  models are made: `tools/models/README.md` and `tools/models/briefs/`. The monster animation clips
+  (`giant_scorpion_aim`, `inugami_run`, …) are the exception: they are exported from their base model's `.blend`
+  as armature and one action, with no mesh and no `.blend` of their own, and `base_rules` names their suffixes
+  so the check compares each clip's rig and animated bones with the base source; which bones are driven is
+  compared, not the motion. `person_test` has neither a source nor a base: it is a `base.source` difference,
+  listed in `check/exceptions.txt`.
 - **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
   its origin, muzzle forward; obstacles face −Z at the front.
 - **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,

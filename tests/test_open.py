@@ -22,6 +22,7 @@ settings_module = importlib.import_module("kittens.core.settings")
 DATA = Path(__file__).resolve().parent / "data"
 CUBE_GLB = DATA / "cube.glb"  # self-made 1 m x 1 m x 2 m box, +Y up glTF
 SOURCE_RULE = {"kinds": [], "folder": "tools/models/blend/{name}.blend"}
+BASE_RULE = {"kinds": [], "suffixes": ["_run", "_idle"]}
 
 
 def _profile(**overrides):
@@ -103,6 +104,41 @@ def test_find_source_returns_none_without_a_source_a_project_or_matching_kind():
     _save_source(root)
     people_only = _profile(source_rules=[{"kinds": ["people"], "folder": "tools/models/blend/{name}.blend"}])
     assert open_model_module.find_source(model, people_only, _settings(root)) is None, "weapons must not match people"
+
+
+def _clip_game(name, base_source=True):
+    """A game tree with a base model and its clip; returns ``(root, clip_path, source_path)``."""
+    root = helpers.temp_dir() / name
+    models = root / "game/modules/shooter/models/monsters"
+    models.mkdir(parents=True)
+    for model in ("scorpion.glb", "scorpion_run.glb"):
+        shutil.copyfile(CUBE_GLB, models / model)
+    source = root / "tools/models/blend/scorpion.blend"
+    if base_source:
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"blend")
+    return root, models / "scorpion_run.glb", source
+
+
+def test_find_base_maps_a_clip_to_its_base_source():
+    root, clip, source = _clip_game("base_rule")
+    assert open_model_module.find_base(clip, _profile(base_rules=[dict(BASE_RULE)]), _settings(root)) == source
+
+
+def test_find_base_returns_none_without_a_rule_a_base_or_a_matching_kind():
+    root, clip, _source = _clip_game("base_none")
+    profile = _profile(base_rules=[dict(BASE_RULE)])
+    # The base model itself is not a clip: its name carries no suffix.
+    assert open_model_module.find_base(clip.parent / "scorpion.glb", profile, _settings(root)) is None
+    assert open_model_module.find_base(clip, _profile(), _settings(root)) is None, "no rule, no base"
+    assert open_model_module.find_base(clip, profile, settings_module.Settings()) is None, "no game project"
+    people = _profile(base_rules=[{"kinds": ["people"], "suffixes": ["_run"]}])
+    assert open_model_module.find_base(clip, people, _settings(root)) is None, "monsters must not match people"
+    bare_root, bare_clip, _missing = _clip_game("base_missing", base_source=False)
+    assert open_model_module.find_base(bare_clip, profile, _settings(bare_root)) is None, "no base source"
+    short = clip.parent / "_run.glb"
+    shutil.copyfile(CUBE_GLB, short)
+    assert open_model_module.find_base(short, profile, _settings(root)) is None, "a suffix alone names no base"
 
 
 def test_import_uses_the_profile_units_and_keeps_gltf_up_axis():
