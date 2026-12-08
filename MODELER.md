@@ -35,7 +35,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-06 | Vehicles: only resize for now (the game has no vehicle system yet). |
 | 2026-12-06 | Licence: **GPL-2.0-or-later** (as usual for Blender add-ons that use Blender's Python API). |
 | 2026-12-06 | Public name **Kittens**; repository `github.com/kilianwiehrl/Kittens` (public). `main` is protected: changes only through pull requests, no force pushes, no deletion. |
-| 2026-12-08 | **A model without a source of its own is checked against its base model.** St. Operators' monster clips are animation-only exports of their base `.blend` (armature and one action, no mesh), so they have no size of their own. The profile's `base_rules` name their suffixes; `source_rules` still say what to open, `base_rules` only feeds the check. |
+| 2026-12-08 | **A model without a source of its own is checked against its base model**, named by the profile's `base_rules`: St. Operators' monster clips are animation-only exports of their base `.blend`. `source_rules` still say what to open; `base_rules` only feeds the check. A model with neither a source nor a base is a `base.source` difference, never a silent pass. |
 
 **Open – user to decide:** whether the St. Operators profile stays here or moves into the game repo before going
 public.
@@ -102,7 +102,9 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   models are made: `tools/models/README.md` and `tools/models/briefs/`. The monster animation clips
   (`giant_scorpion_aim`, `inugami_run`, …) are the exception: they are exported from their base model's `.blend`
   as armature and one action, with no mesh and no `.blend` of their own, and `base_rules` names their suffixes
-  so the check compares each clip's rig and animated bones with the base source.
+  so the check compares each clip's rig and animated bones with the base source; which bones are driven is
+  compared, not the motion. `person_test` has neither a source nor a base: it is a `base.source` difference,
+  listed in `check/exceptions.txt`.
 - **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
   its origin, muzzle forward; obstacles face −Z at the front.
 - **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,

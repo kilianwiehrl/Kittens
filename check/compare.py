@@ -115,19 +115,14 @@ def compare_base(model: str, base: Measurement, clip: Measurement) -> list[Check
     and one of its actions but no mesh, so it has no bounds to compare and the same empty marker list as its base.
     What an animation-only export can get wrong is the rig and the bones its animation drives, so the clip is
     compared with the base source instead of only with its own copy: a clip built from a different rig, or one whose
-    animation no longer keys it, fails even though nothing inside the clip's file changed. The glTF exporter samples
-    every bone of the armature, so a clip may key more bones than the base's actions do; it must key at least them.
+    animation no longer keys it, fails even though nothing inside the clip's file changed. The base's actions count
+    together and the glTF exporter samples every bone of the armature, so a clip normally keys more bones than the
+    base's actions do; it must key at least them. Which bones are driven is compared, not the motion itself: a clip
+    whose motion was swapped for another one of the same rig passes.
     """
-    animated = set(base.animation_bones)
     return [
-        _names_row(model, "base", "bones", base.bones, clip.bones),
-        _row(
-            model,
-            "base.animation bones",
-            _format_names(base.animation_bones),
-            _format_names(clip.animation_bones),
-            animated <= set(clip.animation_bones),
-        ),
+        _bone_row(model, "base.bones", base.bones, clip.bones),
+        _bone_row(model, "base.animation bones", base.animation_bones, clip.animation_bones, subset=True),
     ]
 
 
@@ -389,6 +384,33 @@ def _names_row(
     model: str, prefix: str, name: str, expected: tuple[str, ...], found: tuple[str, ...]
 ) -> CheckResult:
     return _row(model, f"{prefix}.{name}", _format_names(expected), _format_names(found), found == expected)
+
+
+def _bone_row(
+    model: str,
+    check: str,
+    expected: tuple[str, ...],
+    found: tuple[str, ...],
+    subset: bool = False,
+) -> CheckResult:
+    """A bone row that names only the difference: two full 43-bone lists are unreadable in a report.
+
+    ``subset`` asks for at least ``expected``; an exported animation samples the whole armature, so it may key
+    more bones than the base's actions do.
+    """
+    missing = tuple(bone for bone in expected if bone not in found)
+    extra = tuple(bone for bone in found if bone not in expected)
+    details = [f"missing: {_format_names(missing)}"] if missing and found else []
+    if extra and not subset:
+        details.append(f"extra: {_format_names(extra)}")
+    found_text = _bones(len(found))
+    if details:
+        found_text += " (" + "; ".join(details) + ")"
+    return _row(model, check, _bones(len(expected)), found_text, not missing and (subset or not extra))
+
+
+def _bones(count: int) -> str:
+    return "1 bone" if count == 1 else f"{count} bones"
 
 
 def _row(model: str, check: str, expected: str, found: str, passed: bool) -> CheckResult:

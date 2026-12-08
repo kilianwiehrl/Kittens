@@ -166,7 +166,7 @@ def _make_rigged(root: Path):
 
 
 def _make_blob(root: Path):
-    """A glb-only model: no ``.blend`` source, a material and an animated shape key."""
+    """A model with a material and an animated shape key, and its own ``.blend`` source."""
     _fresh()
     bpy.ops.mesh.primitive_cube_add(size=1)
     body = bpy.context.object
@@ -182,6 +182,9 @@ def _make_blob(root: Path):
     bulge.value = 1.0
     bulge.keyframe_insert("value", frame=10)
     bpy.context.scene.frame_set(1)
+    source = root / SOURCE_FOLDER / "blob.blend"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(source))
     _export(root / MODEL_FOLDER / "props" / "blob.glb")
 
 
@@ -287,7 +290,7 @@ def test_the_self_made_models_pass():
     assert _checks_for(run, "test/props/crate") == SOURCED_CHECKS
     assert _checks_for(run, "test/people/rigged") == SOURCED_CHECKS
     assert _checks_for(run, "test/people/fig") == SOURCED_CHECKS
-    assert _checks_for(run, "test/props/blob") == NO_SOURCE_CHECKS
+    assert _checks_for(run, "test/props/blob") == SOURCED_CHECKS
     assert _checks_for(run, "test/people/fig_run") == CLIP_CHECKS
 
     # The rigged source keeps its fake-user leftover action in the .blend but the .glb must have one animation.
@@ -361,10 +364,26 @@ def test_a_clip_is_compared_with_its_base_model():
     assert {row.check for row in clip_rows} == CLIP_CHECKS, sorted(row.check for row in clip_rows)
     assert not [row for row in clip_rows if row.check.startswith("game.")], "a clip has no game.* rows"
     bones = next(row for row in clip_rows if row.check == "base.bones")
-    assert (bones.expected, bones.found) == ("Root, Spine", "Root, Spine"), bones
+    assert (bones.expected, bones.found) == ("2 bones", "2 bones"), bones
     animated = next(row for row in clip_rows if row.check == "base.animation bones")
-    assert (animated.expected, animated.found) == ("Root", "Root, Spine"), animated
+    assert (animated.expected, animated.found) == ("1 bone", "2 bones"), animated
     assert animated.passed, "an export may key more bones than the base's action does"
+
+
+def test_a_model_with_no_source_and_no_base_is_a_difference():
+    root, profile, local = _game("no_reference")
+    lonely = root / MODEL_FOLDER / "props" / "lonely.glb"
+    lonely.write_bytes((root / MODEL_FOLDER / "props" / "blob.glb").read_bytes())  # no source, no base
+
+    run = _run("no_reference", root, profile, local)
+
+    assert _failure_set(run) == {("test/props/lonely", "base.source")}, _failure_text(run)
+    assert run.exit_code == 1
+    row = next(result for result in run.failures if result.model == "test/props/lonely")
+    assert (row.expected, row.found) == (
+        "a .blend source or a base model",
+        "none - the model is compared only with its own copy",
+    ), row
 
 
 def test_a_clip_from_a_different_rig_fails():
@@ -383,6 +402,8 @@ def test_a_clip_without_its_animation_fails():
 
     assert ("test/people/fig_run", "base.animation bones") in _failure_set(run), _failure_text(run)
     assert ("test/people/fig_run", "base.bones") not in _failure_set(run), _failure_text(run)
+    row = next(result for result in run.failures if result.check == "base.animation bones")
+    assert (row.expected, row.found) == ("1 bone", "0 bones"), row
     assert run.exit_code == 1
 
 

@@ -10,7 +10,8 @@
   surface vertices in the .glb), triangles, materials, markers, bones and animations. When a source was opened,
   the game's own .glb is compared with it for bounds, markers and bones; the game build may bake the source's
   mesh, so its vertices and materials can differ on purpose. A model with no source of its own (an animation
-  clip) is compared with its base model's source instead, so it cannot pass by being compared with itself.
+  clip) is compared with its base model's source instead; one with neither a source nor a base is a
+  base.source difference, so it cannot pass by being compared with itself.
 
   The full result list is written to reports\check-results.json and a readable report to
   reports\check-<date>.md (both git-ignored): totals, then one line per failure. Known exceptions in

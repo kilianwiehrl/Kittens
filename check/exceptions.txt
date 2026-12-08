@@ -11,8 +11,9 @@
 # test/props/crate | saved glb.size | the game build scales this crate on purpose
 # test/people/rigged | game.bones | the game build drops the helper bones
 #
-# 2026-12-08 (KIT-22): the full run with -Godot over all 97 St. Operators models found no differences, so the
-# list is still empty. 31 of them are monster animation clips (giant_scorpion_aim, inugami_run, ...): they
-# are exported from their base model's .blend as armature and one action, with no mesh and no .blend of
-# their own. base_rules maps each clip to its base, so the check compares its rig and animated bones with
-# that source; person_test has no base model and runs its saved-copy and Godot rows only.
+# 2026-12-08 (KIT-22): 31 of the 97 St. Operators models are monster animation clips (giant_scorpion_aim,
+# inugami_run, ...). base_rules maps each clip to its base model's .blend, so the check compares its rig and
+# animated bones with that source instead of only with its own copy. person_test has neither a .blend nor a
+# base model, so it is the one model the check cannot compare with anything; that is the entry below.
+
+shooter/people/person_test | base.source | test asset without a source or a base model; only its own copy is checked

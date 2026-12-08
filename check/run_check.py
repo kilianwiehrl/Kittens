@@ -14,7 +14,8 @@
 5. when a source was opened, also compares the game's own ``.glb`` with that source for bounds, markers and bones,
    so a stale or accidentally scaled game copy fails the check too (the game build may bake the source's mesh);
 6. a model without a source of its own - an animation-only clip - is compared with its base model's source
-   (``base_rules``) for the rig and the bones its animation drives, instead of only with itself.
+   (``base_rules``) for the rig and the bones its animation drives; without a base model it is a ``base.source``
+   difference, so a model the check cannot compare with anything never passes silently.
 
 The result list (``model, check, expected, found, passed``) is written as JSON and as a readable Markdown report
 (``reports/check-<date>.md``) with the totals and one line per failure. Failures listed in
@@ -286,7 +287,16 @@ def _check_model(
     else:
         # No source of its own: an animation-only clip must still match the base model it was exported from.
         base_source = open_model.find_base(path, profile, settings)
-        if base_source is not None:
+        if base_source is None:
+            rows.append(
+                compare.failure(
+                    model,
+                    "base.source",
+                    "a .blend source or a base model",
+                    "none - the model is compared only with its own copy",
+                )
+            )
+        else:
             try:
                 open_model.open_model(base_source, profile, NO_GAME)
                 rows.extend(compare.compare_base(model, compare.measure(), original))

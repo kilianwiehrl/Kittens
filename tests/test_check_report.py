@@ -98,7 +98,9 @@ def test_a_non_utf8_exceptions_file_is_an_error():
 
 
 def test_the_shipped_exceptions_file_is_valid():
-    assert report.load_exceptions(helpers.REPO_ROOT / "check" / "exceptions.txt") == []
+    entries = report.load_exceptions(helpers.REPO_ROOT / "check" / "exceptions.txt")
+    assert [(entry.model, entry.check) for entry in entries] == [("shooter/people/person_test", "base.source")], entries
+    assert all(entry.reason for entry in entries), entries
 
 
 def test_the_report_lists_totals_and_every_failure():
