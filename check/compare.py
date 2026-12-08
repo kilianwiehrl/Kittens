@@ -13,12 +13,14 @@ counts the distinct vertex positions used by faces instead. It is compared with 
 triangles, materials, markers, bones and animations are exact.
 
 Rows are the check's report list: ``(model, check, expected, found)`` plus ``passed``. ``check`` names the
-artifact and the measured thing, for example ``saved glb.size`` or ``game.markers``.
+artifact and the measured thing, for example ``saved glb.size`` or ``game.markers``. ``base.*`` rows compare a
+model that has no source of its own with the base model it was exported from.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +29,7 @@ import bpy
 SIZE_TOLERANCE = 0.001  # metres per axis; export/import float32 noise is far below 1 mm
 VERTEX_TOLERANCE = 0.002  # 0.2 % of the expected surface vertices, at least 2
 POSITION_DIGITS = 4  # 0.1 mm; welds the copies glTF makes at normal/UV seams
+_BONE_PATH = re.compile(r'pose\.bones\["([^"]+)"\]')  # an F-curve target in a pose
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,7 @@ class Measurement:
     materials: tuple[str, ...]
     markers: tuple[str, ...]  # visible empties
     bones: tuple[str, ...]
+    animation_bones: tuple[str, ...]  # bones the exported animations key
     actions: int  # every action in the file
     animations: int  # actions the glTF exporter writes (keys plus an object or shape-key target)
 
@@ -101,6 +105,29 @@ def compare_game(model: str, original: Measurement, game: Measurement) -> list[C
         _size_row(model, "game", original.size, game.size),
         _names_row(model, "game", "markers", original.markers, game.markers),
         _names_row(model, "game", "bones", original.bones, game.bones),
+    ]
+
+
+def compare_base(model: str, base: Measurement, clip: Measurement) -> list[CheckResult]:
+    """Rows for a model without a source of its own: it must agree with its base model's source.
+
+    St. Operators' monster clips are exported from their base model's ``.blend``: a clip carries the base armature
+    and one of its actions but no mesh, so it has no bounds to compare and the same empty marker list as its base.
+    What an animation-only export can get wrong is the rig and the bones its animation drives, so the clip is
+    compared with the base source instead of only with its own copy: a clip built from a different rig, or one whose
+    animation no longer keys it, fails even though nothing inside the clip's file changed. The glTF exporter samples
+    every bone of the armature, so a clip may key more bones than the base's actions do; it must key at least them.
+    """
+    animated = set(base.animation_bones)
+    return [
+        _names_row(model, "base", "bones", base.bones, clip.bones),
+        _row(
+            model,
+            "base.animation bones",
+            _format_names(base.animation_bones),
+            _format_names(clip.animation_bones),
+            animated <= set(clip.animation_bones),
+        ),
     ]
 
 
@@ -196,7 +223,13 @@ def _measure_scene(scene) -> Measurement:
     actions = list(bpy.data.actions)
     animated = _animated_action_names(scene)
     targets = _scene_target_names(scene)
-    animations = sum(1 for action in actions if _is_exportable(action, animated, targets))
+    animations = 0
+    animation_bones: set[str] = set()
+    for action in actions:
+        if not _is_exportable(action, animated, targets):
+            continue
+        animations += 1
+        animation_bones.update(_action_bones(action))
     return Measurement(
         vertices=vertices,
         surface_vertices=surface_vertices,
@@ -205,6 +238,7 @@ def _measure_scene(scene) -> Measurement:
         materials=tuple(sorted(materials)),
         markers=tuple(sorted(markers)),
         bones=tuple(sorted(bones)),
+        animation_bones=tuple(sorted(animation_bones)),
         actions=len(actions),
         animations=animations,
     )
@@ -281,6 +315,30 @@ def _is_exportable(action, animated: set[str], targets: set[str]) -> bool:
         if len(identifier) > 2 and identifier[2:] in targets:
             return True
     return False
+
+
+def _action_bones(action) -> set[str]:
+    """The bones the action's F-curves target (Blender 5 layers or the legacy list)."""
+    bones: set[str] = set()
+    layers = getattr(action, "layers", None)
+    if layers is not None:
+        for layer in layers:
+            for strip in layer.strips:
+                if getattr(strip, "type", "") != "KEYFRAME":
+                    continue
+                for slot in getattr(action, "slots", []):
+                    bag = strip.channelbag(slot)
+                    if bag is not None:
+                        _collect_bones(bag.fcurves, bones)
+    _collect_bones(getattr(action, "fcurves", None) or [], bones)
+    return bones
+
+
+def _collect_bones(fcurves, bones: set[str]) -> None:
+    for fcurve in fcurves:
+        match = _BONE_PATH.search(fcurve.data_path)
+        if match:
+            bones.add(match.group(1))
 
 
 def _has_keyframes(action) -> bool:

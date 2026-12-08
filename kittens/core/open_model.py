@@ -6,6 +6,9 @@ Opening prefers the model's editable ``.blend`` source found by the profile's ``
 units. The glTF reader handles the profile's ``up_axis`` (glTF is +Y up); a profile that asks for another up axis is
 refused instead of importing a model lying on its side.
 
+A model without a source of its own can name the base model it belongs to (``base_rules``): the check compares
+an animation clip with that base's source, while opening the clip keeps opening the clip.
+
 A profile's model folder patterns (``game/modules/*/models/*``) are read in order: the first ``*`` is the module, the
 second the kind – the kind is what a source rule's ``kinds`` list matches. Paths in a profile are relative to the game
 project from the local settings; without a game project there is no source to find.
@@ -89,6 +92,35 @@ def find_source(model_path: str | os.PathLike, profile: Profile, settings: Setti
         candidate = game / _fill(pattern, parts)
         if candidate.is_file():
             return candidate
+    return None
+
+
+def find_base(model_path: str | os.PathLike, profile: Profile, settings: Settings) -> Path | None:
+    """Return the source of the base model this one is a clip of (the profile's ``base_rules``), or None.
+
+    An animation clip is exported from its base model: St. Operators' monster clips carry the armature and one
+    action but no mesh of their own, so ``source_rules`` finds no ``.blend`` for them. ``base_rules`` say how such
+    a name is made - ``giant_scorpion_aim`` is ``giant_scorpion`` plus the suffix ``_aim`` - and this returns the
+    base model's source, which the check compares the clip with. The modeler itself keeps opening the clip's own
+    file: only the check needs the base.
+    """
+    model = Path(model_path)
+    game = settings.game_project_path if settings is not None else None
+    if game is None or not profile.base_rules:
+        return None
+    parts = model_parts(model, profile, game)
+    name = parts["name"]
+    for rule in profile.base_rules:
+        kinds = rule.get("kinds") or []
+        if kinds and parts["kind"] not in kinds:
+            continue
+        for suffix in rule.get("suffixes") or []:
+            if not name.endswith(suffix) or len(name) == len(suffix):
+                continue
+            base = name[: -len(suffix)]
+            found = find_source(model.parent / f"{base}{model.suffix}", profile, settings)
+            if found is not None:
+                return found
     return None
 
 

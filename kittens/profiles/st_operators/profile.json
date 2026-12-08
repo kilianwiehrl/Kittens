@@ -10,6 +10,12 @@
       "folder": "tools/models/blend/{name}.blend"
     }
   ],
+  "base_rules": [
+    {
+      "kinds": ["monsters"],
+      "suffixes": ["_aim", "_attack", "_death", "_hit", "_idle", "_melee", "_run"]
+    }
+  ],
   "units": "METERS",
   "up_axis": "+Y",
   "forward_axis": "+X",

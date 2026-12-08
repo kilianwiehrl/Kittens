@@ -41,6 +41,7 @@ def test_load_fills_every_field():
             "name": " Test Game ",
             "model_folders": ["assets/models/*", " assets/extra/* "],
             "source_rules": [{"kinds": ["weapons"], "folder": "src/{name}.blend"}],
+            "base_rules": [{"kinds": ["monsters"], "suffixes": ["_run", "_idle"]}],
             "icon_folder": "icons/{id}.png",
             "units": "CENTIMETERS",
             "up_axis": "+Z",
@@ -56,6 +57,7 @@ def test_load_fills_every_field():
     assert profile.root == base / "test_game"
     assert profile.model_folders == ["assets/models/*", "assets/extra/*"]
     assert profile.source_rules == [{"kinds": ["weapons"], "folder": "src/{name}.blend"}]
+    assert profile.base_rules == [{"kinds": ["monsters"], "suffixes": ["_run", "_idle"]}]
     assert profile.icon_folder == "icons/{id}.png"
     assert (profile.units, profile.up_axis, profile.forward_axis) == ("CENTIMETERS", "+Z", "-X")
     assert profile.markers == {"muzzle": "Muzzle"}
@@ -69,10 +71,13 @@ def test_minimal_profile_gets_defaults():
     profile = profiles.load("minimal", base)
     assert profile.name == "Minimal" and profile.model_folders == ["models/*"]
     assert (profile.units, profile.up_axis, profile.forward_axis) == ("METERS", "+Y", "+X")
-    assert profile.source_rules == [] and profile.icon_folder == "" and profile.markers == {}
+    assert profile.source_rules == [] and profile.base_rules == []
+    assert profile.icon_folder == "" and profile.markers == {}
     assert profile.protected_list == "" and profile.hooks == {} and profile.extra == {}
     rule = profiles.load("with_rule", _write("with_rule", {**MINIMAL, "source_rules": [{"folder": "a.blend"}]}))
     assert rule.source_rules == [{"folder": "a.blend", "kinds": []}]
+    clip = profiles.load("with_clip", _write("with_clip", {**MINIMAL, "base_rules": [{"suffixes": ["_run"]}]}))
+    assert clip.base_rules == [{"suffixes": ["_run"], "kinds": []}]
 
 
 def test_broken_profiles_raise_clear_errors():
@@ -88,6 +93,9 @@ def test_broken_profiles_raise_clear_errors():
         "markers is a list": ("markers_list", {**MINIMAL, "markers": ["Muzzle"]}),
         "rule without folder": ("rule_no_folder", {**MINIMAL, "source_rules": [{"kinds": ["weapons"]}]}),
         "rule kinds is text": ("rule_kinds", {**MINIMAL, "source_rules": [{"folder": "a.blend", "kinds": "weapons"}]}),
+        "base rule without suffixes": ("base_no_suffixes", {**MINIMAL, "base_rules": [{"kinds": ["monsters"]}]}),
+        "base rule suffixes is text": ("base_suffix_text", {**MINIMAL, "base_rules": [{"suffixes": "_run"}]}),
+        "base rule empty suffixes": ("base_suffix_empty", {**MINIMAL, "base_rules": [{"suffixes": []}]}),
         "axis without sign": ("bad_axis", {**MINIMAL, "up_axis": "Y"}),
         "machine path": ("machine_path", {**MINIMAL, "model_folders": ["C:/somewhere/models"]}),
         "absolute path": ("absolute_path", {**MINIMAL, "protected_list": "/home/me/list.txt"}),
@@ -122,6 +130,12 @@ def test_st_operators_profile_ships_and_follows_the_contract():
     assert (profile.units, profile.up_axis, profile.forward_axis) == ("METERS", "+Y", "+X")
     # Every kind's editable source is tools/models/blend/<name>.blend – there is no tools/models/people folder.
     assert profile.source_rules == [{"kinds": [], "folder": "tools/models/blend/{name}.blend"}]
+    assert profile.base_rules == [
+        {
+            "kinds": ["monsters"],
+            "suffixes": ["_aim", "_attack", "_death", "_hit", "_idle", "_melee", "_run"],
+        }
+    ], profile.base_rules
     assert profile.markers == {"muzzle": "Muzzle", "grip": "Grip", "support": "Support", "magazine": "Magazine"}
     assert profile.protected_list == "tools/models/hand_edited.txt"
     assert profile.hooks == {}
