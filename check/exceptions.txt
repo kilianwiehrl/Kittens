@@ -16,4 +16,4 @@
 # animated bones with that source instead of only with its own copy. person_test has neither a .blend nor a
 # base model, so it is the one model the check cannot compare with anything; that is the entry below.
 
-shooter/people/person_test | base.source | test asset without a source or a base model; only its own copy is checked
+shooter/people/person_test | base.source | built by tools/models/build_person_test.ps1; no .blend and no base model exist

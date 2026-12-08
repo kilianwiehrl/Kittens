@@ -101,7 +101,8 @@ def find_base(model_path: str | os.PathLike, profile: Profile, settings: Setting
     An animation clip is exported from its base model: St. Operators' monster clips carry the armature and one
     action but no mesh of their own, so ``source_rules`` finds no ``.blend`` for them. ``base_rules`` say how such
     a name is made - ``giant_scorpion_aim`` is ``giant_scorpion`` plus the suffix ``_aim`` - and this returns the
-    base model's source, which the check compares the clip with. The modeler itself keeps opening the clip's own
+    base model's source, which the check compares the clip with. The first rule whose kind and suffix match and
+    whose base source exists wins, so profile order decides. The modeler itself keeps opening the clip's own
     file: only the check needs the base.
     """
     model = Path(model_path)

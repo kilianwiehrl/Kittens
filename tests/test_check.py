@@ -3,7 +3,7 @@
 
 Four self-made models fill the shapes a profile has: a crate (material and a ``Muzzle`` empty) and a rigged box
 (two bones, one action and a fake-user leftover action) have an editable ``.blend`` source and a game ``.glb``; a
-blob has only a game ``.glb``, with a material and an animated shape key; a figure adds an animation-only clip
+blob has a material and an animated shape key; a figure adds an animation-only clip
 (``fig_run``, no mesh of its own, KIT-22) that is checked against its base model. Together they exercise every
 row the check writes. The tests run the check in this Blender, not through ``check.ps1``, so no second Blender is
 started.
@@ -378,6 +378,7 @@ def test_a_model_with_no_source_and_no_base_is_a_difference():
     run = _run("no_reference", root, profile, local)
 
     assert _failure_set(run) == {("test/props/lonely", "base.source")}, _failure_text(run)
+    assert _checks_for(run, "test/props/lonely") == NO_SOURCE_CHECKS | {"base.source"}
     assert run.exit_code == 1
     row = next(result for result in run.failures if result.model == "test/props/lonely")
     assert (row.expected, row.found) == (

@@ -172,6 +172,14 @@ def _text_map(data: dict, key: str, profile_id: str) -> dict[str, str]:
     return {name: _text(target, f"{key}.{name}", profile_id) for name, target in value.items()}
 
 
+def _text_list(rule: dict, key: str, entry: str, profile_id: str) -> list[str]:
+    """An optional list of non-empty texts in a rule, such as the ``kinds`` it applies to."""
+    value = rule.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ProfileError(f"Profile '{profile_id}': {entry}: '{key}' must be a list of texts")
+    return [item.strip() for item in value]
+
+
 def _source_rules(data: dict, profile_id: str) -> list[dict]:
     if "source_rules" not in data:
         return []
@@ -187,16 +195,11 @@ def _source_rules(data: dict, profile_id: str) -> list[dict]:
                 f"Profile '{profile_id}': 'source_rules' entry {position} needs 'folder', "
                 'e.g. "tools/models/blend/{name}.blend"'
             )
-        kinds = rule.get("kinds", [])
-        if not isinstance(kinds, list) or not all(isinstance(kind, str) and kind.strip() for kind in kinds):
-            raise ProfileError(
-                f"Profile '{profile_id}': 'source_rules' entry {position}: 'kinds' must be a list of texts"
-            )
         rules.append(
             {
                 **rule,
                 "folder": _text(rule["folder"], "source_rules.folder", profile_id),
-                "kinds": [kind.strip() for kind in kinds],
+                "kinds": _text_list(rule, "kinds", f"'source_rules' entry {position}", profile_id),
             }
         )
     return rules
@@ -227,15 +230,10 @@ def _base_rules(data: dict, profile_id: str) -> list[dict]:
             raise ProfileError(
                 f"Profile '{profile_id}': 'base_rules' entry {position}: 'suffixes' must be a list of texts"
             )
-        kinds = rule.get("kinds", [])
-        if not isinstance(kinds, list) or not all(isinstance(kind, str) and kind.strip() for kind in kinds):
-            raise ProfileError(
-                f"Profile '{profile_id}': 'base_rules' entry {position}: 'kinds' must be a list of texts"
-            )
         rules.append(
             {
                 **rule,
-                "kinds": [kind.strip() for kind in kinds],
+                "kinds": _text_list(rule, "kinds", f"'base_rules' entry {position}", profile_id),
                 "suffixes": [suffix.strip() for suffix in suffixes],
             }
         )

@@ -35,7 +35,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-06 | Vehicles: only resize for now (the game has no vehicle system yet). |
 | 2026-12-06 | Licence: **GPL-2.0-or-later** (as usual for Blender add-ons that use Blender's Python API). |
 | 2026-12-06 | Public name **Kittens**; repository `github.com/kilianwiehrl/Kittens` (public). `main` is protected: changes only through pull requests, no force pushes, no deletion. |
-| 2026-12-08 | **A model without a source of its own is checked against its base model**, named by the profile's `base_rules`: St. Operators' monster clips are animation-only exports of their base `.blend`. `source_rules` still say what to open; `base_rules` only feeds the check. A model with neither a source nor a base is a `base.source` difference, never a silent pass. |
+| 2026-12-08 | St. Operators' monster clips are **animation-only exports of their base model's `.blend`**; the profile's `base_rules` map them to it, and a model with neither a source nor a base is a `base.source` difference. |
 
 **Open – user to decide:** whether the St. Operators profile stays here or moves into the game repo before going
 public.
