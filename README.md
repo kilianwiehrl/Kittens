@@ -244,4 +244,6 @@ is done in [`TASKS.md`](TASKS.md).
 
 ## Licence
 
-GPL-2.0-or-later, like Blender itself and most Blender add-ons.
+GPL-2.0-or-later, like Blender itself and most Blender add-ons: you may use, change and share Kittens under
+version 2 of the GNU General Public License or any later version. The full licence text is in
+[`LICENSE`](LICENSE).
