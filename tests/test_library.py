@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 import bpy
@@ -105,16 +106,71 @@ def test_build_writes_a_blender_asset_catalog():
         assert kind in text, (kind, text)
 
 
-def test_build_returns_empty_without_a_game_project():
+def test_the_catalog_file_is_one_blender_reads():
+    """Blender ignores the whole file unless its first non-comment line is the version (KIT-27 review)."""
+    root, profile, local = _game("catalog_format")
+    catalog_dir = helpers.temp_dir() / "catalog_format_out"
+    library.build(profile, local, catalog_dir=catalog_dir)
+    lines = (catalog_dir / library.CATALOG_FILE).read_text(encoding="utf-8").splitlines()
+    content = [line for line in lines if line.strip() and not line.startswith("#")]
+    assert content[0] == "VERSION 1", lines
+    entries = {}
+    for line in content[1:]:
+        catalog_uuid, path, simple = line.split(":")
+        uuid.UUID(catalog_uuid)
+        assert path and simple, line
+        entries[path] = catalog_uuid
+    assert set(entries) == {"weapons", "people", "props"}, entries
+    assert entries["weapons"] == str(library.catalog_id("weapons")), entries
+
+
+def _raises_library_error(call, words):
+    try:
+        call()
+    except library.LibraryError as error:
+        assert words in str(error), error
+        return
+    raise AssertionError(f"no LibraryError (expected one about {words!r})")
+
+
+def test_without_a_game_project_build_says_so():
     profile = _profile(helpers.temp_dir() / "empty_game")
-    assert library.build(profile, settings_module.Settings()) == []
+    _raises_library_error(lambda: library.build(profile, settings_module.Settings()), "No game project")
 
 
-def test_build_returns_empty_without_a_profile():
+def test_a_missing_game_folder_is_named():
+    missing = helpers.temp_dir() / "moved_game"
+    profile = _profile(missing)
+    settings = settings_module.Settings(game_project=str(missing))
+    _raises_library_error(lambda: library.build(profile, settings), "does not exist")
+
+
+def test_without_a_profile_build_says_so():
     root = helpers.temp_dir() / "no_profile"
     (root / "game/modules/shooter/models/weapons").mkdir(parents=True)
     shutil.copyfile(CUBE_GLB, root / "game/modules/shooter/models/weapons/x.glb")
-    assert library.build(None, settings_module.Settings(game_project=str(root))) == []
+    _raises_library_error(lambda: library.build(None, settings_module.Settings(game_project=str(root))),
+                          "No profile")
+
+
+def test_an_unknown_profile_is_named():
+    root = helpers.temp_dir() / "unknown_profile"
+    root.mkdir(parents=True, exist_ok=True)
+    settings = settings_module.Settings(game_project=str(root), profile="no_such_game")
+    _raises_library_error(lambda: library.build(None, settings), "no_such_game")
+
+
+def test_a_game_without_models_is_an_empty_catalog():
+    root = helpers.temp_dir() / "no_models"
+    (root / "game/modules/shooter/models/weapons").mkdir(parents=True)
+    assert library.build(_profile(root), _settings(root), catalog_dir=helpers.temp_dir() / "no_models_out") == []
+
+
+def test_only_glb_files_are_listed_like_the_check():
+    root, profile, local = _game("gltf")
+    shutil.copyfile(CUBE_GLB, root / "game/modules/shooter/models/props/loose.gltf")
+    names = {entry.name for entry in library.build(profile, local)}
+    assert "loose" not in names, names
 
 
 if __name__ == "__main__":
