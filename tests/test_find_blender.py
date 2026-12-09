@@ -366,7 +366,14 @@ def test_a_settings_file_that_is_not_an_object_is_rejected():
     assert "must hold a JSON object" in result["Error"], result
 
 
+def _windows_only(what):
+    """Skip on other systems: the Blender search looks only where Windows installs Blender."""
+    if os.name != "nt":
+        helpers.skip(f"Windows only: {what}")
+
+
 def test_reads_program_files_and_steam_from_this_machine():
+    _windows_only("needs the Program Files folder")
     folder = _folder("machine")
     steam = folder / "Steam"
     result = _search(registry={r"HKCU:\Software\Valve\Steam|SteamPath": str(steam)})
@@ -386,6 +393,7 @@ def _install_environment():
 
 
 def test_install_finds_blender_without_any_path_given():
+    _windows_only("the search looks for blender.exe")
     env = _install_environment()
     blender_folder = str(Path(bpy.app.binary_path).parent)
     path_key = next((key for key in env if key.upper() == "PATH"), "Path")
