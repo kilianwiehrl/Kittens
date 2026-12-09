@@ -1,5 +1,7 @@
 # Kittens
 
+![Tests](https://github.com/kilianwiehrl/Kittens/actions/workflows/tests.yml/badge.svg)
+
 A Blender add-on for making and changing 3D models for games – with the mouse, in one simple side panel.
 
 - **Find** your project's models in a browser with preview pictures and drag them into the scene.

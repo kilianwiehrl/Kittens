@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 5.2
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: blender
+          key: blender-5.2.4-linux-x64
+
+      - name: Download Blender 5.2
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p blender
+          curl -L -o blender/blender.tar.xz \
+            https://download.blender.org/release/Blender5.2/blender-5.2.4-linux-x64.tar.xz
+          tar -xf blender/blender.tar.xz -C blender
+          rm blender/blender.tar.xz
+
+      - name: Locate Blender
+        id: blender
+        run: |
+          set -e
+          BLENDER=$(find blender -maxdepth 3 -type f -name blender | head -n 1)
+          if [ -z "$BLENDER" ]; then
+            echo "Blender binary not found" >&2
+            exit 1
+          fi
+          chmod +x "$BLENDER"
+          echo "path=$BLENDER" >> "$GITHUB_OUTPUT"
+          "$BLENDER" --version | head -n 1
+
+      - name: Install Kittens (same steps as install.ps1)
+        run: |
+          set -e
+          pwsh -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Blender "${{ steps.blender.outputs.path }}"
+
+      - name: Run the tests
+        run: |
+          set -e
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run.ps1 \
+            -Blender "${{ steps.blender.outputs.path }}"
+
+      - name: Private data check
+        run: python3 tests/check_private.py

@@ -60,6 +60,7 @@ confirm in Blender. Problems become **Bugs** under the epic. This task updates `
 ## Definition of Done (every issue)
 
 - All acceptance criteria hold and the tests pass; `check.ps1` passes (once it exists).
+- CI is green (the GitHub Actions test run passes).
 - No personal path, name, email, secret or game asset in tracked files.
 - `MODELER.md` changed only when a decision or the St. Operators contract changes (Status is written by the
   "Verify epic" task, so parallel branches don't collide).
