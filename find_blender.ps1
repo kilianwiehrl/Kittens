@@ -290,13 +290,18 @@ function Resolve-KittensBlender {
     if ($Environment -and $Environment.Trim()) { return (Resolve-GivenBlender $Environment "KITTENS_BLENDER") }
     if ($SettingsFile -and (Test-Path -LiteralPath $SettingsFile -PathType Leaf)) {
         $settings = $null
+        $text = ""
         try {
-            $settings = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $text = [string](Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8)
+            if ($text.Trim()) { $settings = $text | ConvertFrom-Json }
         }
         catch {
             throw "Cannot read settings file ${SettingsFile}: $($_.Exception.Message)"
         }
-        if (($null -ne $settings) -and ($settings -isnot [System.Management.Automation.PSCustomObject])) {
+        # PowerShell 7 unrolls a one-item JSON list into the item, so the text itself must start with '{'.
+        $isObject = $text.TrimStart([char]0xFEFF).TrimStart().StartsWith("{")
+        if (($null -ne $settings) -and
+            (($settings -isnot [System.Management.Automation.PSCustomObject]) -or (-not $isObject))) {
             throw "Settings file ${SettingsFile} must hold a JSON object"
         }
         $value = $null
