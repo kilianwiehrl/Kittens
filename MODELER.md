@@ -131,3 +131,11 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   "blocks" links. Epic 1 starts with the skeleton KIT-11, then KIT-12 – KIT-16 and KIT-18 in parallel. Epics 5–7
   have stories only; they are split after epic 4. Sprint 1 holds only epic 1. KIT-26: decide where the St. Operators
   profile lives.
+- 2026-12-09: **epic 1 verified on `main`** (KIT-46, `ddf5d64`, fresh clone, Blender 5.2.4, Godot 4.7.2). Works:
+  `install.ps1` (Blender from the settings, or found by itself – KIT-56), the Kittens workspace and panel, Open model
+  (file browser, `.blend` source first), Save model (`.blend` + `.glb`, protected list, no saving into the game's
+  model folders), tools as drop-in files, `tests\run.ps1` (13 files) and `check.ps1 -Godot` (97 St. Operators models,
+  1713 checks, Godot imports all copies, a 5 % scaled gun fails; `person_test` is a known exception with a reason).
+  The game project stayed untouched. Open: KIT-58 (GitHub shows the licence as "Other" because of the notice above
+  the GPL text in `LICENSE`); KIT-53 (tests on GitHub) is not part of epic 1. Not yet: the model browser (epic 2);
+  saving straight into the game comes with KIT-34.
