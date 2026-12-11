@@ -268,11 +268,11 @@ def test_the_panel_says_which_profile_is_used():
     _game_profile(game, {**MINIMAL, "name": "Game Wins"})
     record = []
     panel.draw_profile_line(Layout(record), _settings(game, "st_operators"))
-    assert "Profile: Game Wins (from the game project)" in record, record
+    assert " ".join(record) == "Profile: Game Wins (from the game project)", record
 
     record = []
     panel.draw_profile_line(Layout(record), _settings(None, "st_operators"))
-    assert "Profile: St. Operators (built-in)" in record, record
+    assert " ".join(record) == "Profile: St. Operators (built-in)", record
 
     hooked = helpers.temp_dir() / "panel_hooked_game"
     _game_profile(hooked, {**MINIMAL, "name": "Hooked", "hooks": {"fit": "tools/fit.py"}})

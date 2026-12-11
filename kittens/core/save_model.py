@@ -129,12 +129,8 @@ def _resolve_profile(profile: Profile | None, settings: Settings) -> Profile | N
     """The profile to save with: the given one, else the game's own profile, else the built-in one."""
     if profile is not None:
         return profile
-    game = settings.game_project_path
-    has_game_profile = game is not None and (game / profiles_module.GAME_PROFILE).is_file()
-    if not settings.profile and not has_game_profile:
-        return None
     try:
-        return profiles_module.load_active(settings)
+        return profiles_module.load_active(settings, required=False)
     except profiles_module.ProfileError as error:
         raise SaveError(str(error)) from error
 

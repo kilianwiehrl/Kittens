@@ -87,7 +87,7 @@ machine path (`load` refuses one).
 | `forward_axis` | no | Where a gun's muzzle points in Blender, default `+X` |
 | `markers` | no | Role -> empty name, e.g. `{"muzzle": "Muzzle"}` |
 | `protected_list` | no | File listing hand-edited models never to overwrite |
-| `hooks` | no | Hook name -> script path (game project or profile folder) |
+| `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one |
 
 `format` says which Kittens a profile needs: `1` is the current format, a missing field counts as 1, and a higher
 number is refused with "this profile needs a newer Kittens". A game's own profile may name `hooks`, but its scripts

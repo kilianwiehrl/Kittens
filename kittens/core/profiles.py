@@ -42,7 +42,7 @@ class Profile:
 
     id: str
     name: str
-    root: Path  # the profile's folder (hook scripts are relative to it)
+    root: Path  # base for relative hook scripts: the profile folder, or the game project for a game profile
     model_folders: list[str] = field(default_factory=list)  # globs relative to the game project, e.g. "game/modules/*/models/*"
     source_rules: list[dict] = field(default_factory=list)  # how to find a model's editable .blend source
     base_rules: list[dict] = field(default_factory=list)  # how a clip finds the base model it is checked against
@@ -102,19 +102,21 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
 def load_game(game_project: str | os.PathLike) -> Profile | None:
     """Load the profile a game project ships at ``<game_project>/kittens/profile.json``, or return None.
 
-    The file has the same format as a built-in profile; its folder (``<game_project>/kittens``) is the profile root,
-    so relative hook scripts live inside the game project. A broken file raises :class:`ProfileError` that names it.
+    The file has the same format as a built-in profile. Its root is the game project, so relative hook scripts
+    point into the game (e.g. ``tools/models/fit_gear.py``). A broken file raises :class:`ProfileError` that names it.
     """
     file = Path(game_project) / GAME_PROFILE
     if not file.is_file():
         return None
     try:
-        return _from_file(file, GAME_PROFILE_ID, file.parent, from_game=True)
+        return _from_file(file, GAME_PROFILE_ID, Path(game_project), from_game=True)
     except ProfileError as error:
         raise ProfileError(f"Game profile {file}: {error}") from error
 
 
-def load_active(settings=None, *, hooks_allowed: bool | None = None) -> Profile:
+def load_active(
+    settings=None, *, hooks_allowed: bool | None = None, required: bool = True
+) -> Profile | None:
     """Return the active profile: the game project's own profile first, else the built-in one.
 
     ``settings`` defaults to the local settings; the game project in them decides whether
@@ -122,6 +124,8 @@ def load_active(settings=None, *, hooks_allowed: bool | None = None) -> Profile:
     ``settings.profile`` is loaded with :func:`load`. ``hooks_allowed`` says whether the game's hook scripts may
     run; None reads the add-on preference (:func:`game_hooks_allowed`, off by default). A game profile whose hooks
     are not allowed loads them as ``{}`` and sets :attr:`Profile.hooks_skipped`, so the panel can say so.
+    ``required=False`` returns None instead of raising when neither profile exists; opening and saving then work
+    with the plain defaults.
     """
     from . import settings as settings_module
 
@@ -136,6 +140,8 @@ def load_active(settings=None, *, hooks_allowed: bool | None = None) -> Profile:
                 profile.hooks_skipped = True
             return profile
     if not settings.profile:
+        if not required:
+            return None
         where = f"{game / GAME_PROFILE} does not exist and " if game is not None else ""
         raise ProfileError(
             f"No profile: {where}the settings name none. Set \"profile\" in modeler.local.json."

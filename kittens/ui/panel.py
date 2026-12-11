@@ -234,7 +234,9 @@ def draw_profile_line(layout, settings=None) -> None:
     if profile is None:
         column.label(text="Profile: none", icon="INFO")
         return
-    column.label(text=f"Profile: {profile.name} ({profile.origin})", icon="INFO")
+    # Two labels, so a narrow sidebar never clips the origin (the part that says where the profile came from).
+    column.label(text=f"Profile: {profile.name}", icon="INFO")
+    draw_how_to(column, f"({profile.origin})")
     if profile.hooks_skipped:
         draw_how_to(
             column,
