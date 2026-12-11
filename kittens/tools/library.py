@@ -42,6 +42,7 @@ HOW_TO = (
 STATE_FILE = "library.json"  # the models of the last refresh, kept next to the preview pictures
 STATE_KEY = "models"
 STEP_SECONDS = 0.15  # how much work one update may do before Blender draws again
+TIMER_SECONDS = 0.05  # how often Blender wakes the button up for its next piece of work
 STALE_SECONDS = 60  # a refresh that has not worked for this long lost its window and frees its button
 
 _running = None  # (job, when it last worked) of the refresh in progress: one at a time
@@ -271,6 +272,11 @@ def _release(job) -> None:
         _running = None
 
 
+def _has_window(context) -> bool:
+    """Whether the button can work in steps: a window to draw the progress in (not ``--background``)."""
+    return not bpy.app.background and getattr(context, "window", None) is not None
+
+
 def busy() -> bool:
     """True while a refresh works; one that stopped working (window closed, file loaded) frees its button."""
     return _running is not None and time.monotonic() - _running[1] < STALE_SECONDS
@@ -316,12 +322,27 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         self._job = job
-        if bpy.app.background or getattr(context, "window", None) is None:
+        self._timer = None
+        if not _has_window(context):
             return self._run_all(context)
         _claim(job)
         self._begin_progress(context)
-        context.window_manager.modal_handler_add(self)
+        window_manager = context.window_manager
+        # The timer is what wakes ``modal`` up: without it only mouse moves arrive and no picture is ever made.
+        self._timer = window_manager.event_timer_add(TIMER_SECONDS, window=context.window)
+        window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
+
+    def _remove_timer(self, context) -> None:
+        """Stop the job's timer (once); a job that ends must not keep waking Blender up."""
+        timer = getattr(self, "_timer", None)
+        if timer is None:
+            return
+        self._timer = None
+        try:
+            context.window_manager.event_timer_remove(timer)
+        except (AttributeError, ReferenceError, RuntimeError):
+            pass
 
     def modal(self, context, event):
         try:
@@ -344,6 +365,10 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
     def cancel(self, context):
         """Blender dropped the job (window closed, file loaded): free the button and the progress bar."""
         try:
+            self._remove_timer(context)
+        except Exception:  # noqa: BLE001 – a cancelled job has no window left to clean up
+            pass
+        try:
             self._end_progress(context)
         except Exception:  # noqa: BLE001 – a cancelled job has no window left to clean up
             pass
@@ -363,6 +388,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
 
     def _finish(self, context):
         """End the progress bar, show the summary and free the button."""
+        self._remove_timer(context)
         self._end_progress(context)
         _release(self._job)
         self._job.finish()
@@ -372,6 +398,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
 
     def _stop(self, context, level, message):
         """End the progress bar, say why the job stopped and free the button."""
+        self._remove_timer(context)
         self._end_progress(context)
         _release(self._job)
         self._status(context, "")

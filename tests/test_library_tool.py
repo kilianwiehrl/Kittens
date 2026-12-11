@@ -339,6 +339,115 @@ def test_a_lost_refresh_frees_the_button_again():
     assert tool.busy() is False
 
 
+class _WindowManager:
+    """Records what the button asks of Blender's window manager while it works in a window."""
+
+    def __init__(self):
+        self.timers = []  # timers added and not removed yet
+        self.added = 0
+        self.handlers = []
+
+    def event_timer_add(self, seconds, window=None):
+        assert window is not None, "the timer must belong to the window that shows the progress"
+        timer = types.SimpleNamespace(seconds=seconds)
+        self.timers.append(timer)
+        self.added += 1
+        return timer
+
+    def event_timer_remove(self, timer):
+        self.timers.remove(timer)
+
+    def modal_handler_add(self, operator):
+        self.handlers.append(operator)
+
+    def progress_begin(self, low, high):
+        pass
+
+    def progress_update(self, value):
+        pass
+
+    def progress_end(self):
+        pass
+
+
+class _Button:
+    """The refresh operator's own methods on a plain object: Blender cannot make an operator outside a call."""
+
+    def __init__(self, catalog, cache):
+        self.catalog_dir = str(catalog)
+        self.cache_dir = str(cache)
+        self.reports = []
+
+    def report(self, level, message):
+        self.reports.append((level, message))
+
+
+for _name, _value in vars(tool.KITTENS_OT_refresh_library).items():
+    if callable(_value) and not _name.startswith("__") and _name not in ("poll", "bl_rna"):
+        setattr(_Button, _name, _value)
+
+
+@contextlib.contextmanager
+def _in_a_window(name, models=("pistol_test", "crate_test")):
+    """Start the button as from the panel in a window: returns (button, context, window manager)."""
+    root = _game(name, models)
+    catalog, cache = _folders(name)
+    manager = _WindowManager()
+    context = types.SimpleNamespace(window=object(), window_manager=manager, area=None, workspace=None)
+    has_window = tool._has_window
+    tool._has_window = lambda _context: True  # --background has no window; this is the path a click takes
+    try:
+        with _environment(_settings_file(root)):
+            button = _Button(catalog, cache)
+            assert button.execute(context) == {"RUNNING_MODAL"}, button.reports
+            yield button, context, manager, cache
+    finally:
+        tool._has_window = has_window
+        if tool._running is not None:
+            tool._release(tool._running[0])
+
+
+def _event(kind):
+    return types.SimpleNamespace(type=kind)
+
+
+def test_in_a_window_the_button_works_on_its_own_timer():
+    """The click path: without a timer only mouse moves arrive, and the job stays at 0 for ever."""
+    with _in_a_window("window_timer") as (button, context, manager, cache):
+        assert manager.added == 1 and len(manager.timers) == 1, "the button must ask Blender for a timer"
+        assert manager.handlers == [button]
+        assert tool.busy() is True
+        assert button.modal(context, _event("MOUSEMOVE")) == {"PASS_THROUGH"}
+        assert button._job.done == 0
+
+        result = {"RUNNING_MODAL"}
+        for _tick in range(100):
+            result = button.modal(context, _event("TIMER"))
+            if result != {"RUNNING_MODAL"}:
+                break
+        assert result == {"FINISHED"}, (result, button.reports)
+        assert button._job.done == button._job.total == 2
+        assert manager.timers == [], "a finished refresh must remove its timer"
+        assert tool.busy() is False, "a finished refresh frees the button"
+        assert len(list(cache.glob("*.png"))) == 2, list(cache.iterdir())
+        assert button.reports[-1] == ({"INFO"}, "2 models, 2 new"), button.reports
+
+
+def test_esc_stops_the_refresh_and_its_timer():
+    with _in_a_window("window_esc") as (button, context, manager, cache):
+        assert button.modal(context, _event("ESC")) == {"CANCELLED"}
+        assert manager.timers == [], "a stopped refresh must remove its timer"
+        assert tool.busy() is False
+
+
+def test_a_dropped_refresh_removes_its_timer():
+    """Blender calls ``cancel`` when it drops the job (window closed, file loaded)."""
+    with _in_a_window("window_dropped") as (button, context, manager, cache):
+        button.cancel(context)
+        assert manager.timers == [], "a dropped refresh must remove its timer"
+        assert tool.busy() is False
+
+
 def test_a_stopped_refresh_keeps_the_models_new():
     root = _game("stopped", ("pistol_test",))
     catalog, cache = _folders("stopped")
