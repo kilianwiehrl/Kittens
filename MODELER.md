@@ -37,9 +37,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-06 | Public name **Kittens**; repository `github.com/kilianwiehrl/Kittens` (public). `main` is protected: changes only through pull requests, no force pushes, no deletion. |
 | 2026-12-08 | St. Operators' monster clips are **animation-only exports of their base model's `.blend`**; the profile's `base_rules` map them to it, and a model with neither a source nor a base is a `base.source` difference. |
 | 2026-12-11 | Double-click in the Asset Browser is **not supported** (Blender gives add-ons no double-click hook, and dragging an asset only appends it). It is replaced by **both** a right-click entry ("Open model" in `ASSETBROWSER_MT_context_menu`) and a panel button ("Open selected model"), plus drag-and-drop of `.glb` / `.gltf` into the 3D view through a `bpy.types.FileHandler`. The operator has no `UNDO` (it replaces the open file). |
-
-**Open – user to decide:** whether the St. Operators profile stays here or moves into the game repo before going
-public.
+| 2026-12-11 | **User decision – profiles live in both places; the game's own wins.** St. Operators is the main target, but Kittens may serve other games. (1) The St. Operators profile **stays built in** for now (`kittens/profiles/st_operators/`): it holds no game assets, only folder and script patterns. (2) A game may **ship its own profile** in its repository (`<game>/kittens/profile.json`), which wins over a built-in one, so a game needs no Kittens change; profiles get a `format` version, and a game's hook scripts run only after the user allows them (KIT-64). St. Operators' profile can move into the game later without a Kittens change. (3) Kittens ships a neutral **example profile with a self-made sample game**, used by tests, CI and the guide instead of St. Operators where the game's own rules don't matter (KIT-65). |
 
 ## Public repository rules
 
