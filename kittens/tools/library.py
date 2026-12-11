@@ -13,6 +13,9 @@ An animation clip carries an armature but no mesh, so it can only show its base 
 clips); :func:`clip_stand_ins` finds that model in the catalog by the profile's ``base_rules`` and the button hands
 it to the preview.
 
+When every picture is done, ``core/assets.py`` (KIT-62) writes the Asset Browser entries: one light asset per model
+with its kind, its picture and its ``.glb`` path, in the "Kittens" asset library beside the preview cache.
+
 "3 new" counts the models the catalog did not have at the last refresh. Which models those were is remembered in
 ``library.json`` in the preview cache folder – outside the repository and the game project, like the pictures.
 
@@ -27,6 +30,7 @@ from pathlib import Path
 
 import bpy
 
+from ..core import assets as assets_module
 from ..core import library as library_module
 from ..core import previews as previews_module
 from ..core import profiles as profiles_module
@@ -36,8 +40,9 @@ NAME = "Refresh library"
 SECTION = "Library"
 BL_IDNAME = "kittens.refresh_library"
 HOW_TO = (
-    "Click this button: Kittens reads all model folders, makes the missing preview pictures, and shows the result "
-    "in the status bar at the bottom, e.g. \"124 models, 3 new\". Press Esc to stop it."
+    "Click this button: Kittens reads all model folders, makes the missing preview pictures, puts every model into "
+    "the \"Kittens\" library of the Asset Browser, and shows the result in the status bar at the bottom, e.g. "
+    "\"124 models, 3 new\". Press Esc to stop it."
 )
 STATE_FILE = "library.json"  # the models of the last refresh, kept next to the preview pictures
 STATE_KEY = "models"
@@ -56,11 +61,13 @@ class RefreshJob:
     pictures it made but not the "new" list, so the models stay new until a full refresh remembers them.
     """
 
-    def __init__(self, settings=None, profile=None, catalog_dir=None, cache_dir=None):
+    def __init__(self, settings=None, profile=None, catalog_dir=None, cache_dir=None, library_dir=None):
         self.settings = settings
         self.profile = profile
         self.catalog_dir = catalog_dir
         self.cache_dir = cache_dir
+        self.library_dir = library_dir
+        self.written = None  # assets.WriteResult of the Asset Browser library, once finished
         self.models: list = []  # library.ModelEntry, the whole catalog
         self.pictures: list = []  # previews.Preview, one per model that was done
         self.new = 0  # models the previous refresh did not have
@@ -74,6 +81,15 @@ class RefreshJob:
     def state_dir(self) -> Path:
         """The folder the "new" list lives in: the preview cache folder, outside the repository."""
         return Path(self.cache_dir) if self.cache_dir is not None else previews_module.default_cache_dir()
+
+    @property
+    def asset_dir(self) -> Path:
+        """Where the Asset Browser library goes: as given, else beside the picture folder."""
+        if self.library_dir is not None:
+            return Path(self.library_dir)
+        if self.cache_dir is not None:
+            return Path(self.cache_dir).parent / "asset-library"
+        return assets_module.default_library_dir()
 
     @property
     def remaining(self) -> int:
@@ -131,7 +147,11 @@ class RefreshJob:
         return bool(self.queue)
 
     def finish(self):
-        """Write the summary and remember this catalog as the one the next refresh compares with."""
+        """Write the Asset Browser entries and the summary, and remember this catalog for the next refresh.
+
+        Raises :class:`kittens.core.assets.AssetError` when the Asset Browser library cannot be written.
+        """
+        self.written = assets_module.write_assets(self.models, self.pictures, self.asset_dir, self.settings)
         self.summary = summarize(self)
         _write_state(self.state_dir, [entry.glb_path for entry in self.models])
         return self
@@ -198,13 +218,15 @@ def work_step(job: RefreshJob, budget: float = STEP_SECONDS, on_progress=None) -
     return bool(job.remaining)
 
 
-def refresh(settings=None, profile=None, catalog_dir=None, cache_dir=None) -> RefreshJob:
-    """Refresh the library without the interface: build the catalog, then every picture, in one go.
+def refresh(settings=None, profile=None, catalog_dir=None, cache_dir=None, library_dir=None) -> RefreshJob:
+    """Refresh the library without the interface: build the catalog, then every picture and the assets, in one go.
 
     This is what ``--background`` and the tests use; the button in Blender does the same in steps so it can show
-    progress. Raises like :meth:`RefreshJob.start`.
+    progress. Raises like :meth:`RefreshJob.start` and :meth:`RefreshJob.finish`.
     """
-    job = RefreshJob(settings=settings, profile=profile, catalog_dir=catalog_dir, cache_dir=cache_dir)
+    job = RefreshJob(
+        settings=settings, profile=profile, catalog_dir=catalog_dir, cache_dir=cache_dir, library_dir=library_dir
+    )
     job.start()
     while job.step():
         pass
@@ -305,6 +327,13 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         default="",
         options={"HIDDEN"},
     )
+    library_dir: bpy.props.StringProperty(
+        name="Asset library folder",
+        description="Where the Asset Browser library is written",
+        subtype="DIR_PATH",
+        default="",
+        options={"HIDDEN"},
+    )
 
     @classmethod
     def poll(cls, context):
@@ -315,7 +344,11 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         if busy():
             self.report({"WARNING"}, "The library is being refreshed already. Wait until it is done.")
             return {"CANCELLED"}
-        job = RefreshJob(catalog_dir=self.catalog_dir or None, cache_dir=self.cache_dir or None)
+        job = RefreshJob(
+            catalog_dir=self.catalog_dir or None,
+            cache_dir=self.cache_dir or None,
+            library_dir=getattr(self, "library_dir", "") or None,
+        )
         try:
             job.start()
         except (library_module.LibraryError, previews_module.PreviewError, settings_module.SettingsError) as error:
@@ -391,7 +424,12 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         self._remove_timer(context)
         self._end_progress(context)
         _release(self._job)
-        self._job.finish()
+        try:
+            self._job.finish()
+        except assets_module.AssetError as error:
+            self._status(context, "")
+            self.report({"ERROR"}, f"The pictures are made, but the Asset Browser library is not: {error}")
+            return {"CANCELLED"}
         self.report({"INFO"}, self._job.summary)
         self._status(context, self._job.summary)
         return {"FINISHED"}
