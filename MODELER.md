@@ -138,3 +138,15 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   The game project stayed untouched. Open: KIT-58 (GitHub shows the licence as "Other" because of the notice above
   the GPL text in `LICENSE`); KIT-53 (tests on GitHub) is not part of epic 1. Not yet: the model browser (epic 2);
   saving straight into the game comes with KIT-34.
+- 2026-12-11: **epic 2 automated verification passed on `main`** (KIT-47, `1593d8e`, clean worktree, Blender 5.2.4,
+  Godot 4.7.2); the user's confirmation in Blender is pending. The automated checks cover the whole browser:
+  **Refresh library** reads the profile's folders, makes a preview picture for each of the 97 St. Operators models
+  (animation clips show their base model) and writes the **"Kittens" Asset Browser
+  library** with 97 assets under buildings (37), monsters (36), people (6) and weapons (18), each with its kind, its
+  picture and its `.glb` path. A warm refresh reuses every picture ("97 models, 0 new"); a new `.glb` appears on the
+  next refresh (checked in a temp copy of the game layout, never in the game). The open gestures are covered by the
+  tests: right-click "Open model", the panel's "Open selected model", and dragging a `.glb` into the 3D view.
+  `tests\run.ps1` passes all 18 files; `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known `person_test`
+  exception) and imports all 97 copies into Godot; the checks wrote only into temp folders, not into the game. The
+  clicks for the user to confirm (Refresh library, find a gun, open it) are in KIT-47. Open: the guide with screenshots
+  (KIT-63) is not part of this verification.

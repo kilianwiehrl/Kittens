@@ -164,6 +164,31 @@ def test_import_starts_a_fresh_file_without_the_previous_path():
     assert len(remaining) == 1 and remaining[0].type == "MESH", [obj.name for obj in remaining]
 
 
+def _window(*area_types):
+    regions = [types.SimpleNamespace(type="HEADER"), types.SimpleNamespace(type="WINDOW")]
+    areas = [types.SimpleNamespace(type=kind, regions=regions) for kind in area_types]
+    return types.SimpleNamespace(screen=types.SimpleNamespace(areas=areas))
+
+
+def test_the_import_gets_the_window_and_its_3d_view():
+    # In a real window the file is replaced before the import, and the glTF reader's armature step then needs
+    # bpy.context.object; without a window in the context it fails (wind_shark_attack, KIT-47 review).
+    window = _window("FILE_BROWSER", "VIEW_3D")
+    found = open_model_module._view_context(types.SimpleNamespace(windows=[window]))
+    assert found["window"] is window and found["screen"] is window.screen
+    assert found["area"].type == "VIEW_3D" and found["region"].type == "WINDOW", found
+
+
+def test_the_import_gets_the_window_even_without_a_3d_view():
+    window = _window("FILE_BROWSER")
+    found = open_model_module._view_context(types.SimpleNamespace(windows=[window]))
+    assert found == {"window": window, "screen": window.screen}, found
+
+
+def test_the_import_runs_without_any_window():
+    assert open_model_module._view_context(types.SimpleNamespace(windows=[])) == {}
+
+
 def test_units_scale_children_once_and_move_roots():
     glb = _gun_glb()
     profile = _profile(units="CENTIMETERS", source_rules=[])
