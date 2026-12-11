@@ -1,5 +1,5 @@
 {
-  "blender": "C:/path/to/blender-5.2/blender.exe",
+  "blender": "",
   "godot": "C:/path/to/Godot_console.exe",
   "game_project": "C:/path/to/your/game",
   "profile": "st_operators"

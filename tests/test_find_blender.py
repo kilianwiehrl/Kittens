@@ -329,12 +329,17 @@ def test_a_blank_path_is_not_given():
 
 
 def test_a_missing_settings_path_points_at_the_search():
+    """KIT-60: the message names the settings file Blender was looked up in, whatever it is called."""
     folder = _folder("settings-missing")
-    settings = folder / "modeler.local.json"
-    settings.write_text(json.dumps({"blender": str(folder / "moved" / "blender.exe")}), encoding="utf-8")
-    result = _search(settings_file=settings)
-    assert result["ResolvedPath"] == "", result
-    assert 'empty "blender" in modeler.local.json' in result["Message"], result["Message"]
+    for name in ("modeler.local.json", "other.json"):
+        settings = folder / name
+        settings.write_text(json.dumps({"blender": str(folder / "moved" / "blender.exe")}), encoding="utf-8")
+        result = _search(settings_file=settings)
+        assert result["ResolvedPath"] == "", result
+        assert result["ResolvedSource"] == name, result
+        assert f'empty "blender" in {name}' in result["Message"], result["Message"]
+        # The last hint must name the same file, not always modeler.local.json.
+        assert f'"blender": "C:/path/to/blender.exe" in {name}' in result["Message"], result["Message"]
 
 
 def test_a_broken_settings_file_is_a_clear_error():
@@ -418,6 +423,36 @@ def test_install_stops_when_the_named_path_does_not_exist():
     assert result.returncode == 1, f"install.ps1 exit code {result.returncode}"
     assert "does not exist" in result.stdout, result.stdout[-2000:]
     assert str(missing) in result.stdout, result.stdout[-2000:]
+
+
+def test_install_names_the_settings_file_it_took_blender_from():
+    """KIT-60: -Settings other.json prints "(from other.json)", not always modeler.local.json."""
+    settings = helpers.temp_dir() / "other.json"
+    settings.write_text(json.dumps({"blender": bpy.app.binary_path, "profile": ""}), encoding="utf-8")
+    result = _run_powershell([str(INSTALL), "-Settings", str(settings)], env=_install_environment())
+    assert result.returncode == 0, f"install.ps1 exit code {result.returncode}"
+    assert re.search(r"== Blender: .* \(from other\.json\)", result.stdout), result.stdout[-2000:]
+    assert "modeler.local.json" not in result.stdout, result.stdout[-2000:]
+
+
+def test_install_takes_the_example_settings_as_they_are():
+    """KIT-60: the example ships an empty "blender", so copying it and running install.ps1 finds Blender itself."""
+    _windows_only("the search looks for blender.exe")
+    example = helpers.REPO_ROOT / "modeler.local.example.json"
+    values = json.loads(example.read_text(encoding="utf-8"))
+    assert values.get("blender") == "", values
+
+    env = _install_environment()
+    blender_folder = str(Path(bpy.app.binary_path).parent)
+    path_key = next((key for key in env if key.upper() == "PATH"), "Path")
+    env[path_key] = blender_folder + os.pathsep + env.get(path_key, "")
+
+    settings = helpers.temp_dir() / "modeler.local.example.json"
+    shutil.copyfile(example, settings)
+    result = _run_powershell([str(INSTALL), "-Settings", str(settings)], env=env)
+    assert result.returncode == 0, f"install.ps1 exit code {result.returncode}"
+    assert "does not exist" not in result.stdout, result.stdout[-2000:]
+    assert re.search(r"== Blender: 5\.2\.\d+ from ", result.stdout), result.stdout[-2000:]
 
 
 def test_install_reports_a_broken_settings_file_cleanly():

@@ -3,7 +3,8 @@
 
 The test points BLENDER_USER_RESOURCES at its temp folder, so the real Blender settings of this machine are never
 touched. Then it runs install.ps1 twice (install, then update) and starts a fresh headless Blender that must have
-Kittens enabled and registered.
+Kittens enabled and registered. KIT-60: the extension carries the GPL-2.0 text as its own ``LICENSE``, a copy of
+the repository's root file.
 """
 
 import os
@@ -57,6 +58,14 @@ def _install(settings_file):
     assert result.returncode == 0, f"install.ps1 exit code {result.returncode}"
 
 
+def test_the_extension_has_the_root_license_text():
+    """KIT-60: kittens/LICENSE is the repository's licence text, so every built extension ships it."""
+    root = helpers.REPO_ROOT / "LICENSE"
+    copy = helpers.REPO_ROOT / "kittens" / "LICENSE"
+    assert copy.is_file(), f"{copy} is missing"
+    assert copy.read_bytes() == root.read_bytes(), "kittens/LICENSE must be a copy of the root LICENSE"
+
+
 def test_install_update_and_enable():
     settings_file = helpers.temp_dir() / "modeler.local.json"
     settings_file.write_text('{"profile": "st_operators"}', encoding="utf-8")
@@ -64,6 +73,9 @@ def test_install_update_and_enable():
     _install(settings_file)
     installed = helpers.temp_dir() / "blender-user" / "extensions" / "user_default" / "kittens"
     assert (installed / "blender_manifest.toml").is_file(), f"not installed into {installed}"
+    licence = installed / "LICENSE"
+    assert licence.is_file(), "the installed extension must carry the GPL text"
+    assert licence.read_bytes() == (helpers.REPO_ROOT / "LICENSE").read_bytes(), "installed LICENSE differs"
     marker = installed / "left_over_from_old_version.txt"
     marker.write_text("old", encoding="utf-8")
 
