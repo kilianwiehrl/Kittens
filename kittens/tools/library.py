@@ -129,9 +129,9 @@ class RefreshJob:
         return self
 
     def _loaded_profile(self):
-        """The profile the catalog was built with (``build`` has already checked that it loads)."""
+        """The active profile the catalog was built with (``build`` has already checked that it loads)."""
         try:
-            return profiles_module.load(self.settings.profile)
+            return profiles_module.load_active(self.settings)
         except profiles_module.ProfileError:
             return None
 

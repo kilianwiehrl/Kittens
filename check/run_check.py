@@ -30,7 +30,7 @@ Run it through ``check.ps1``; it is not a Blender add-on operator and needs no r
 JSON shape::
 
     {
-      "profile": {"id": "...", "name": "..."},
+      "profile": {"id": "...", "name": "...", "origin": "from the game project", "file": "...", "format": 1},
       "game_project": "...",
       "filter": "",
       "unused_exceptions": [{"model": "...", "check": "...", "reason": "...", "line": 12}],
@@ -154,7 +154,8 @@ def run_check(
         scope = f' matching "{filter}"' if filter else ""
         raise CheckError(f"Profile '{profile.id}' has no .glb models{scope} under {game}.")
 
-    log(f"== {profile.name} ({profile.id}): {len(paths)} model(s)")
+    log(f"== Profile: {profile.name} ({profile.origin})")
+    log(f"== {len(paths)} model(s) of profile '{profile.id}'")
     log(f"== Saving copies to {temp}")
 
     results: list[compare.CheckResult] = []
@@ -242,7 +243,7 @@ def run_check(
     try:
         report.write_report(
             report_file,
-            profile.name,
+            f"{profile.name} ({profile.origin})",
             [run.model for run in model_runs],
             results,
             known,
@@ -381,12 +382,11 @@ def _print_rows(rows: list[compare.CheckResult], log) -> None:
 
 
 def _active_profile(settings: settings_module.Settings) -> profiles_module.Profile:
-    if not settings.profile:
-        raise CheckError(
-            "No profile in the settings file. Set \"profile\" and \"game_project\" in modeler.local.json or pass "
-            "-Settings to check.ps1."
-        )
-    return profiles_module.load(settings.profile)
+    """The active profile: the game project's own first, else the built-in one named in the settings."""
+    try:
+        return profiles_module.load_active(settings)
+    except profiles_module.ProfileError as error:
+        raise CheckError(str(error)) from error
 
 
 def _model_paths(profile: profiles_module.Profile, game: Path) -> list[Path]:
@@ -447,7 +447,13 @@ def _write_results(
     global_failures = [result for result in failures if result.model not in model_names]
     global_known = sum(1 for result in global_failures if (result.model, result.check) in known)
     document = {
-        "profile": {"id": profile.id, "name": profile.name},
+        "profile": {
+            "id": profile.id,
+            "name": profile.name,
+            "origin": profile.origin,
+            "file": str(profile.source) if profile.source is not None else "",
+            "format": profile.format,
+        },
         "game_project": str(game),
         "filter": filter_text,
         "unused_exceptions": [asdict(entry) for entry in unused],
