@@ -78,7 +78,7 @@ class KITTENS_OT_browser_open_model(bpy.types.Operator):
             self.report({"ERROR"}, "No model to open")
             return {"CANCELLED"}
         try:
-            opened = open_model(path)
+            opened = open_from_browser(path)
         except OpenModelError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -96,7 +96,7 @@ class KITTENS_FH_open_model(bpy.types.FileHandler):
 
     @classmethod
     def poll_drop(cls, context):
-        return context.area.type == "VIEW_3D"
+        return context.area is not None and context.area.type == "VIEW_3D"
 
 
 def _menu_draw(self, context):
