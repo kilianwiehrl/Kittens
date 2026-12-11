@@ -150,6 +150,103 @@ def test_a_model_with_an_armature_is_rendered():
     assert preview.image_path.is_file(), preview.image_path
 
 
+def _clip_glb(path):
+    """A self-made animation clip: an armature with one animated bone and no mesh of its own."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.object.armature_add()
+    rig = bpy.context.object
+    bpy.ops.object.mode_set(mode="POSE")
+    bone = rig.pose.bones[0]
+    bone.keyframe_insert("location", frame=1)
+    bone.location.z = 0.5
+    bone.keyframe_insert("location", frame=10)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    result = bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=False)
+    assert "FINISHED" in result, result
+    return path
+
+
+def _textured_rigged_glb(path):
+    """A cube with an image texture, skinned to an armature – what St. Operators' people and monsters look like."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.read_homefile(use_empty=True)
+    texture = bpy.data.images.new("preview_test_texture", 8, 8)
+    texture.filepath_raw = str(path.with_suffix(".png"))
+    texture.file_format = "PNG"
+    texture.save()
+    material = bpy.data.materials.new("preview_test_material")
+    material.use_nodes = True
+    node = material.node_tree.nodes.new("ShaderNodeTexImage")
+    node.image = texture
+    material.node_tree.links.new(node.outputs["Color"], material.node_tree.nodes["Principled BSDF"].inputs[0])
+    bpy.ops.object.armature_add()
+    rig = bpy.context.object
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    cube = bpy.context.object
+    cube.data.materials.append(material)
+    cube.parent = rig
+    modifier = cube.modifiers.new("Armature", "ARMATURE")
+    modifier.object = rig
+    group = cube.vertex_groups.new(name=rig.data.bones[0].name)
+    group.add(list(range(len(cube.data.vertices))), 1.0, "REPLACE")
+    result = bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=False)
+    assert "FINISHED" in result, result
+    return path
+
+
+def _data_counts():
+    return {name: len(getattr(bpy.data, name)) for name in previews._id_collections()}
+
+
+def test_an_animation_clip_without_a_mesh_is_listed_not_an_empty_picture():
+    """St. Operators' monster clips hold only an armature; the importer adds a bone-shape widget (KIT-28 review)."""
+    clip = _clip_glb(helpers.temp_dir() / "clip" / "beast_aim.glb")
+    result = previews.render([clip], cache_dir=helpers.temp_dir() / "clip_cache")[0]
+    assert not result.ok, "an armature without a mesh must not get an (empty) picture"
+    assert "animation clip" in result.error, result.error
+    assert result.image_path is None, result
+
+
+def test_a_clip_shows_its_stand_in_and_follows_it():
+    root = helpers.temp_dir() / "stand_in"
+    clip = _clip_glb(root / "beast_aim.glb")
+    base = _glb(root / "beast.glb", name="beast")
+    cache = helpers.temp_dir() / "stand_in_cache"
+
+    first = previews.render([clip], cache_dir=cache, stand_ins={clip: base})[0]
+    assert first.ok and first.rendered, first
+    low, high = _alpha_range(first.image_path)
+    assert high > 0.9, f"the stand-in is not in the picture (alpha {high})"
+
+    assert not previews.render([clip], cache_dir=cache, stand_ins={clip: base})[0].rendered, "cache not used"
+    _glb(base, size=3.0, name="beast")
+    again = previews.render([clip], cache_dir=cache, stand_ins={clip: base})[0]
+    assert again.rendered, "a changed stand-in must give a new picture"
+
+
+def test_a_missing_stand_in_is_listed():
+    root = helpers.temp_dir() / "stand_in_missing"
+    clip = _clip_glb(root / "beast_aim.glb")
+    result = previews.render([clip], cache_dir=helpers.temp_dir() / "stand_in_missing_cache",
+                             stand_ins={clip: root / "gone.glb"})[0]
+    assert not result.ok and "stand-in" in result.error, result.error
+
+
+def test_a_textured_rigged_model_leaves_no_data_behind():
+    """Textures, rig widgets and the armature all go again (KIT-28 review: 42 objects and 67 images were left)."""
+    model = _textured_rigged_glb(helpers.temp_dir() / "leftovers" / "soldier.glb")
+    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.mesh.primitive_cube_add(size=2.0)
+    before = _data_counts()
+
+    results = previews.render([model], cache_dir=helpers.temp_dir() / "leftovers_cache")
+    assert results[0].ok, results[0].error
+    after = _data_counts()
+    grew = {name: after[name] - before[name] for name in after if after[name] != before[name]}
+    assert not grew, f"the preview left data in the open file: {grew}"
+
+
 def test_a_missing_model_is_listed():
     missing = helpers.temp_dir() / "missing" / "gone.glb"
     result = previews.render([missing], cache_dir=helpers.temp_dir() / "missing_cache")[0]

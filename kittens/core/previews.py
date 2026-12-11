@@ -9,13 +9,18 @@ default. A cache folder inside either of them is refused, so nothing is ever wri
 
 Every picture is made in a scene of its own: the model is imported, framed by its bounds and rendered with Cycles
 (CPU, 8 samples, a key sun, a fill sun and a grey sky) at 256 x 256 pixels, PNG with alpha so it sits on any
-panel colour. The open file, its objects and its render settings are not touched, and the temporary scene and its
-data are removed again.
+panel colour. The open file, its objects and its render settings are not touched: everything the preview makes
+(the scene, the imported objects, their textures, rig widgets and actions) is removed again afterwards.
 
 The glTF importer links an armature through the window's active scene and object, so a rigged model imports
 wrongly inside a context override alone ("Object 'Cube' not in collection"). The preview therefore makes its
 scene the window's active scene for the import only and switches straight back; the render names its scene and
-needs no switch. A Blender without any window cannot make a picture and says so.
+needs no switch. Blender has such a window in background mode too (``-b``); where there is none, the model is
+listed with that error.
+
+Rig widgets (the meshes bones are drawn with) are not the model: they stay out of the picture, and an animation
+clip that has nothing else – St. Operators' monster clips carry only the armature – is listed as such unless the
+caller gives its base model as a stand-in (``stand_ins``).
 
 One bad model does not stop the rest: a path that is missing, is not a ``.glb``/``.gltf``, holds no mesh or cannot
 be imported comes back with ``error`` filled and no picture, and the other models are still rendered. Nothing is
@@ -49,8 +54,8 @@ GLTF_SUFFIXES = (".glb", ".gltf")
 VIEW_DIRECTION = Vector((1.0, -1.2, 0.7))  # from the model towards the camera: front, right, above
 DISTANCE = 1.8  # camera distance as a multiple of the model's largest extent
 SKY_COLOUR = (0.5, 0.55, 0.65, 1.0)
-# Data this module creates in its own scene; whatever is new and unused afterwards is removed again.
-OWNED_DATA = ("objects", "meshes", "materials", "armatures", "actions", "cameras", "lights", "worlds", "collections")
+# Data the preview never makes and must never remove (the window, its screens and workspaces).
+KEEP_DATA = ("window_managers", "screens", "workspaces", "libraries")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -73,7 +78,7 @@ class Preview:
         return not self.error
 
 
-def render(paths, cache_dir=None) -> list[Preview]:
+def render(paths, cache_dir=None, stand_ins=None) -> list[Preview]:
     """Make or reuse a preview picture for every path and return one :class:`Preview` per path.
 
     ``paths`` are model files (``.glb`` or ``.gltf``). ``cache_dir`` is where the pictures go; it defaults to
@@ -81,10 +86,16 @@ def render(paths, cache_dir=None) -> list[Preview]:
     :class:`PreviewError`. A model whose picture is already in the cache and whose file did not change since is
     not rendered again (``rendered`` stays False). A model that fails comes back with ``error`` filled; the other
     models are still done.
+
+    ``stand_ins`` maps a model to another model file whose picture it should show – for an animation clip that
+    has no mesh of its own, its base model (St. Operators' ``giant_scorpion_aim.glb`` shows ``giant_scorpion.glb``).
+    The picture is still filed under the clip and made again when either file changes. A clip without a stand-in
+    comes back with an error, so the caller can list it.
     """
     models = [Path(path) for path in paths]
     if not models:
         return []
+    stand_ins = {_key(Path(model)): Path(other) for model, other in (stand_ins or {}).items()}
     cache = _cache_dir(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     index = _read_index(cache)
@@ -99,12 +110,16 @@ def render(paths, cache_dir=None) -> list[Preview]:
         if model.suffix.lower() not in GLTF_SUFFIXES:
             previews.append(Preview(model, error=f"Not a model file (.glb or .gltf): {model.name}"))
             continue
-        signature = _signature(model)
+        shown = stand_ins.get(key, model)
+        if shown != model and not shown.is_file():
+            previews.append(Preview(model, error=f"{model.name}: its stand-in model is not found: {shown}"))
+            continue
+        signature = _signature(model) if shown == model else f"{_signature(model)}|{shown}:{_signature(shown)}"
         if index.get(key, {}).get("signature") == signature and image.is_file():
             previews.append(Preview(model, image_path=image))
             continue
         try:
-            _render_one(model, image)
+            _render_one(shown, image)
         except Exception as error:  # noqa: BLE001 – one bad model must not stop the others
             previews.append(Preview(model, error=str(error) or f"Cannot render {model.name}"))
             continue
@@ -154,14 +169,20 @@ def _inside(path: Path, folder: Path) -> bool:
 
 
 def _render_one(model: Path, image: Path) -> None:
-    """Render ``model`` into ``image`` in a scene of its own, then remove that scene and its data."""
+    """Render ``model`` into ``image`` in a scene of its own, then remove that scene and all data it made."""
     before = _datablock_names()
     scene = bpy.data.scenes.new(SCENE_NAME)
     try:
         _import(scene, model)
-        meshes = [obj for obj in scene.objects if obj.type == "MESH"]
+        meshes = _shown_meshes(scene)
         if not meshes:
+            if any(obj.type == "ARMATURE" for obj in scene.objects):
+                raise PreviewError(f"{model.name}: animation clip with no mesh of its own; give its base model "
+                                   "as a stand-in")
             raise PreviewError(f"{model.name}: has no mesh to show")
+        for obj in scene.objects:
+            if obj.type == "MESH" and obj not in meshes:
+                obj.hide_render = True  # a rig widget must not show up in the picture
         _frame(scene, meshes)
         _settings(scene, image)
         bpy.ops.render.render(write_still=True, scene=scene.name)
@@ -170,6 +191,20 @@ def _render_one(model: Path, image: Path) -> None:
     finally:
         bpy.data.scenes.remove(scene)
         _discard_new(before)
+
+
+def _shown_meshes(scene) -> list:
+    """The meshes that make up the model in the picture: not bone shapes (rig widgets) and not hidden ones.
+
+    An animation clip carries its armature and the widget meshes its bones are drawn with, but no mesh of its own;
+    those widgets must not count as the model, or the picture comes out empty.
+    """
+    widgets = {
+        bone.custom_shape
+        for obj in scene.objects if obj.type == "ARMATURE" and obj.pose is not None
+        for bone in obj.pose.bones if bone.custom_shape is not None
+    }
+    return [obj for obj in scene.objects if obj.type == "MESH" and obj not in widgets and not obj.hide_render]
 
 
 def _import(scene, model: Path) -> None:
@@ -245,19 +280,37 @@ def _sun(scene, name: str, energy: float, angle: float, rotation) -> None:
     scene.collection.objects.link(light)
 
 
-def _datablock_names() -> dict[str, set[str]]:
-    """The names of the data that exists now, so the preview's own data can be told apart afterwards."""
-    return {name: {item.name for item in getattr(bpy.data, name)} for name in OWNED_DATA}
+def _id_collections() -> list[str]:
+    """Every collection of data in ``bpy.data`` (objects, meshes, images, node groups, actions …)."""
+    def is_id(struct) -> bool:
+        while struct is not None:
+            if struct.identifier == "ID":
+                return True
+            struct = struct.base
+        return False
+
+    return [prop.identifier for prop in bpy.data.bl_rna.properties
+            if prop.type == "COLLECTION" and is_id(prop.fixed_type) and prop.identifier not in KEEP_DATA]
 
 
-def _discard_new(before: dict[str, set[str]]) -> None:
-    """Remove the data the preview created and nobody uses any more (the open file's data is untouched)."""
-    for name in OWNED_DATA:
-        data = getattr(bpy.data, name)
-        for item in list(data):
-            if item.name in before[name] or item.users:
-                continue
-            data.remove(item)
+def _datablock_names() -> dict[str, set[tuple]]:
+    """What data exists now, so everything the preview makes can be told apart and removed afterwards."""
+    return {name: {_id_key(item) for item in getattr(bpy.data, name)} for name in _id_collections()}
+
+
+def _id_key(item) -> tuple:
+    return (item.name, item.library.filepath if getattr(item, "library", None) else "")
+
+
+def _discard_new(before: dict[str, set[tuple]]) -> None:
+    """Remove all data the preview made – textures, rig widgets and actions included – in one go.
+
+    The open file's own data was there before and is left alone. Removing everything new at once means a bone
+    shape that its (also new) armature still uses goes too; a pass that skipped used data would leave it behind.
+    """
+    new = [item for name, known in before.items() for item in getattr(bpy.data, name) if _id_key(item) not in known]
+    if new:
+        bpy.data.batch_remove(new)
 
 
 def _key(model: Path) -> str:
