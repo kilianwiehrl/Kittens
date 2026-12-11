@@ -353,6 +353,34 @@ def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
         _restore_settings(old)
 
 
+def test_the_open_browser_asks_for_a_model_file_when_none_was_picked():
+    """KIT-60: with no file picked Blender hands over the folder; that must not read as a missing model."""
+    bpy.ops.wm.read_homefile(use_empty=True)
+    before = list(bpy.context.scene.objects)
+    root, _model = _game("browser_no_file")
+    for filepath in ("", str(root / "game/modules"), str(root / "game/modules") + os.sep):
+        operator = types.SimpleNamespace(filepath=filepath)
+        operator.reports = []
+        operator.report = lambda typ, msg: operator.reports.append((typ, msg))
+        result = open_model_module.KITTENS_OT_open_model.execute(operator, bpy.context)
+        assert result == {"CANCELLED"}, (filepath, result)
+        assert operator.reports == [({"ERROR"}, "Pick a .glb or .blend file")], (filepath, operator.reports)
+    assert list(bpy.context.scene.objects) == before, "a cancelled open must change nothing in the scene"
+
+
+def test_the_open_browser_still_reports_a_missing_model_file():
+    """KIT-60: the pick hint must not hide a model file that is really gone."""
+    missing = helpers.temp_dir() / "gone.glb"
+    operator = types.SimpleNamespace(filepath=str(missing))
+    operator.reports = []
+    operator.report = lambda typ, msg: operator.reports.append((typ, msg))
+    result = open_model_module.KITTENS_OT_open_model.execute(operator, bpy.context)
+    assert result == {"CANCELLED"}, result
+    assert len(operator.reports) == 1, operator.reports
+    level, message = operator.reports[0]
+    assert level == {"ERROR"} and "Model not found" in message and str(missing) in message, operator.reports
+
+
 def test_a_broken_settings_file_is_reported_not_left_as_a_traceback():
     _root, model = _game("broken_settings")
     broken = helpers.temp_dir() / "broken_settings.json"

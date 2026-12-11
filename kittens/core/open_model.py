@@ -16,7 +16,9 @@ project from the local settings; without a game project there is no source to fi
 The module also holds the **Open model** operator (KIT-55). It takes its file from Blender's file browser
 (``ImportHelper``), shows only ``.glb`` and ``.blend`` files and starts in the game project's model folder. The
 Kittens panel's button and F3 both reach the same ``invoke``; whatever the browser returns runs the plain
-:func:`open_model` above, unchanged.
+:func:`open_model` above, unchanged. Blender hands over the open folder, not a file, when the browser's button is
+used with no file picked: the operator then reports "Pick a .glb or .blend file" instead of letting that folder
+read as a missing model (KIT-60).
 
 Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
 workspace with the start-up file's or the source's own layout. The opened path is remembered on the scene so the
@@ -42,6 +44,8 @@ from .settings import Settings
 OPEN_MODEL_ID = "kittens.open_model"
 OPENED_MODEL_KEY = "kittens_opened_model"
 MODEL_FILTER = "*.glb;*.blend"  # what the file browser shows
+MODEL_SUFFIXES = (".glb", ".gltf", ".blend")  # what open_model() can open
+PICK_HINT = "Pick a .glb or .blend file"  # the browser returns its folder when no file was picked
 UNIT_SCALES = {"METERS": 1.0, "CENTIMETERS": 0.01, "MILLIMETERS": 0.001}
 
 # The UI registers here (``add_opened_callback``) instead of this module importing it: the panel's Save fields
@@ -333,6 +337,10 @@ class KITTENS_OT_open_model(bpy.types.Operator, ImportHelper):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        if Path(self.filepath).suffix.lower() not in MODEL_SUFFIXES:
+            # The Open button returns the open folder when nothing was picked; that is not a missing model.
+            self.report({"ERROR"}, PICK_HINT)
+            return {"CANCELLED"}
         try:
             opened = open_model(self.filepath)
         except (OpenModelError, settings_module.SettingsError) as error:
