@@ -271,7 +271,10 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
     if scale is None:
         raise OpenModelError(f"Unknown units '{units}'")
     _fresh_file()
-    result = bpy.ops.import_scene.gltf(filepath=str(path))
+    # After read_homefile inside an operator the context has no window, so the glTF reader's armature step
+    # (bpy.context.object) fails; give it the window and a 3D view of the kept interface.
+    with bpy.context.temp_override(**_view_context()):
+        result = bpy.ops.import_scene.gltf(filepath=str(path))
     if "FINISHED" not in result:
         raise OpenModelError(f"Blender could not import {path}")
     if scale != 1.0:
@@ -283,6 +286,19 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
                 obj.scale = [value * scale for value in obj.scale]
     bpy.context.scene.unit_settings.system = "METRIC"
     bpy.context.view_layer.update()
+
+
+def _view_context(manager=None) -> dict:
+    """Window, screen, area and region of the first 3D view; just the window without one; empty without a window."""
+    manager = manager if manager is not None else bpy.context.window_manager
+    for window in getattr(manager, "windows", []):
+        screen = window.screen
+        for area in screen.areas if screen else []:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                return {"window": window, "screen": screen, "area": area, "region": region}
+    windows = list(getattr(manager, "windows", []))
+    return {"window": windows[0], "screen": windows[0].screen} if windows else {}
 
 
 def _fresh_file() -> None:
