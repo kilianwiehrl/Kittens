@@ -338,6 +338,8 @@ def test_a_missing_settings_path_points_at_the_search():
         assert result["ResolvedPath"] == "", result
         assert result["ResolvedSource"] == name, result
         assert f'empty "blender" in {name}' in result["Message"], result["Message"]
+        # The last hint must name the same file, not always modeler.local.json.
+        assert f'"blender": "C:/path/to/blender.exe" in {name}' in result["Message"], result["Message"]
 
 
 def test_a_broken_settings_file_is_a_clear_error():

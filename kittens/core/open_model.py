@@ -337,7 +337,8 @@ class KITTENS_OT_open_model(bpy.types.Operator, ImportHelper):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        if Path(self.filepath).suffix.lower() not in MODEL_SUFFIXES:
+        picked = Path(self.filepath)
+        if picked.is_dir() or picked.suffix.lower() not in MODEL_SUFFIXES:
             # The Open button returns the open folder when nothing was picked; that is not a missing model.
             self.report({"ERROR"}, PICK_HINT)
             return {"CANCELLED"}

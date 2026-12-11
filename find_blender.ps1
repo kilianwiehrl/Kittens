@@ -35,6 +35,7 @@ function New-BlenderResult {
         [bool]$Explicit = $false,
         [string]$Problem = "",
         [string]$Missing = "",
+        [string]$SettingsFile = "",
         [string[]]$Rejected = @()
     )
     return [pscustomobject]@{
@@ -44,6 +45,7 @@ function New-BlenderResult {
         Explicit = $Explicit
         Problem = $Problem
         Missing = $Missing
+        SettingsFile = $SettingsFile
         Rejected = $Rejected
     }
 }
@@ -311,10 +313,15 @@ function Resolve-KittensBlender {
             throw "Settings file ${SettingsFile}: 'blender' must be text"
         }
         if ($value -and $value.Trim()) {
-            return (Resolve-GivenBlender $value (Split-Path -Leaf $SettingsFile))
+            $name = Split-Path -Leaf $SettingsFile
+            $found = Resolve-GivenBlender $value $name
+            $found.SettingsFile = $name
+            return $found
         }
     }
-    return (Find-Blender52 -Places $Places -VersionOf $VersionOf)
+    $found = Find-Blender52 -Places $Places -VersionOf $VersionOf
+    if ($SettingsFile) { $found.SettingsFile = Split-Path -Leaf $SettingsFile }
+    return $found
 }
 
 function Get-BlenderProblemMessage {
@@ -348,6 +355,8 @@ function Get-BlenderProblemMessage {
     }
     $lines += '  .\install.ps1 -Blender "C:\path\to\blender.exe"'
     $lines += '  $env:KITTENS_BLENDER = "C:\path\to\blender.exe"'
-    $lines += '  "blender": "C:/path/to/blender.exe" in modeler.local.json'
+    $settingsName = $Result.SettingsFile
+    if (-not $settingsName) { $settingsName = "modeler.local.json" }
+    $lines += ('  "blender": "C:/path/to/blender.exe" in {0}' -f $settingsName)
     return ($lines -join [Environment]::NewLine)
 }

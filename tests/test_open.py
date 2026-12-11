@@ -358,7 +358,9 @@ def test_the_open_browser_asks_for_a_model_file_when_none_was_picked():
     bpy.ops.wm.read_homefile(use_empty=True)
     before = list(bpy.context.scene.objects)
     root, _model = _game("browser_no_file")
-    for filepath in ("", str(root / "game/modules"), str(root / "game/modules") + os.sep):
+    folder_like_model = root / "game/modules/weapons.glb"
+    folder_like_model.mkdir(parents=True)  # a folder may carry a model's suffix
+    for filepath in ("", str(root / "game/modules"), str(root / "game/modules") + os.sep, str(folder_like_model)):
         operator = types.SimpleNamespace(filepath=filepath)
         operator.reports = []
         operator.report = lambda typ, msg: operator.reports.append((typ, msg))
