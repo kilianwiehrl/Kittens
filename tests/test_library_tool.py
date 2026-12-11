@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import types
 from pathlib import Path
 
 import bpy
@@ -27,14 +28,35 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MODELS = "game/modules/shooter/models/weapons"
 
 
-def _game(name, models=("pistol_test",)):
+def _game(name, models=("pistol_test",), kind="weapons"):
     """Make a throw-away game tree that looks like the game's layout and return its root."""
     root = helpers.temp_dir() / name
-    folder = root / MODELS
+    folder = _model_folder(root, kind)
     folder.mkdir(parents=True, exist_ok=True)
     for model in models:
         shutil.copyfile(CUBE_GLB, folder / f"{model}.glb")
     return root
+
+
+def _model_folder(root, kind="weapons"):
+    return root / "game/modules/shooter/models" / kind
+
+
+def _armature_only(path):
+    """Write a self-made animation clip: an armature with no mesh, like the game's monster clips."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.read_homefile(use_empty=True)
+    bpy.ops.object.armature_add()
+    result = bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=False)
+    assert "FINISHED" in result, result
+    return path
+
+
+def _entry(name, kind):
+    """A catalog entry for the stand-in rules, without a game on disk."""
+    return library.ModelEntry(
+        name=name, module="shooter", kind=kind, glb_path=Path("models") / kind / f"{name}.glb"
+    )
 
 
 def _folders(name):
@@ -180,9 +202,53 @@ def test_the_button_refreshes_the_library_in_blender():
     assert (catalog / library.CATALOG_FILE).is_file(), catalog
 
 
+def test_an_animation_clip_shows_its_base_model():
+    root = _game("clip", (), kind="monsters")
+    folder = _model_folder(root, "monsters")
+    shutil.copyfile(CUBE_GLB, folder / "giant_scorpion.glb")
+    _armature_only(folder / "giant_scorpion_aim.glb")
+    catalog, cache = _folders("clip")
+
+    result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert result.summary == "2 models, 2 new", result.summary
+    assert not result.failed, [picture.error for picture in result.failed]
+    by_name = {picture.model_path.stem: picture for picture in result.pictures}
+    clip = by_name["giant_scorpion_aim"]
+    assert clip.rendered and clip.image_path.is_file(), clip
+    stand_ins = tool.clip_stand_ins(result.models, result.profile)
+    assert stand_ins[clip.model_path].stem == "giant_scorpion", stand_ins
+
+
+def test_a_clip_without_its_base_is_listed():
+    root = _game("clip_alone", (), kind="monsters")
+    _armature_only(_model_folder(root, "monsters") / "giant_scorpion_aim.glb")
+    catalog, cache = _folders("clip_alone")
+
+    result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert result.summary == "1 model, 1 new; 1 model without a picture", result.summary
+    assert "stand-in" in result.failed[0].error, result.failed[0].error
+
+
+def test_a_clip_takes_a_base_only_in_the_rule_kinds():
+    profile = profiles_module.load("st_operators")
+    entries = [
+        _entry(name, kind)
+        for kind, name in (
+            ("weapons", "shine"),
+            ("weapons", "shine_run"),
+            ("monsters", "scorpion"),
+            ("monsters", "scorpion_run"),
+        )
+    ]
+    stand_ins = tool.clip_stand_ins(entries, profile)
+    assert stand_ins == {entries[3].glb_path: entries[2].glb_path}, stand_ins
+    assert tool.clip_stand_ins(entries, None) == {}, "without a profile there is no rule"
+    assert tool.clip_stand_ins(entries, types.SimpleNamespace()) == {}, "the same without base rules"
+
+
 def test_a_model_without_a_picture_is_in_the_summary():
     root = _game("broken", ("pistol_test", "crate_test"))
-    (root / MODELS / "broken.glb").write_bytes(b"not a model")
+    (_model_folder(root) / "broken.glb").write_bytes(b"not a model")
     catalog, cache = _folders("broken")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)

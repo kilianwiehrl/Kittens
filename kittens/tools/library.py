@@ -9,6 +9,10 @@ the status bar plus a report line show the short summary, e.g. "124 models, 3 ne
 has no room for the summary and belongs to another issue. One refresh runs at a time – a second click finds a grey
 button, because two jobs would share one progress bar and write the cache at the same time.
 
+An animation clip carries an armature but no mesh, so it can only show its base model (St. Operators' monster
+clips); :func:`clip_stand_ins` finds that model in the catalog by the profile's ``base_rules`` and the button hands
+it to the preview.
+
 "3 new" counts the models the catalog did not have at the last refresh. Which models those were is remembered in
 ``library.json`` in the preview cache folder – outside the repository and the game project, like the pictures.
 
@@ -25,6 +29,8 @@ import bpy
 
 from ..core import library as library_module
 from ..core import previews as previews_module
+from ..core import profiles as profiles_module
+from ..core import settings as settings_module
 
 NAME = "Refresh library"
 SECTION = "Library"
@@ -57,6 +63,7 @@ class RefreshJob:
         self.pictures: list = []  # previews.Preview, one per model that was done
         self.new = 0  # models the previous refresh did not have
         self.summary = ""  # the short line the button ends with
+        self.stand_ins: dict = {}  # clip model -> the base model whose picture it shows
         self.queue: list = []  # the models still waiting for their picture
         self.total = 0
         self.done = 0
@@ -82,28 +89,42 @@ class RefreshJob:
         return sum(1 for picture in self.pictures if picture.rendered)
 
     def start(self):
-        """Build the catalog and queue every model.
+        """Build the catalog, queue every model and find the stand-in of every animation clip.
 
-        Raises :class:`kittens.core.library.LibraryError` when there is no game project or profile to read.
+        Raises :class:`kittens.core.library.LibraryError` when there is no game project or profile to read, and
+        :class:`kittens.core.settings.SettingsError` when the settings file is broken.
         """
+        if self.settings is None:
+            self.settings = settings_module.load()
         models = library_module.build(
             profile=self.profile, settings=self.settings, catalog_dir=self.catalog_dir
         )
+        self.profile = self.profile or self._loaded_profile()
         paths = [entry.glb_path for entry in models]
         previous = _read_state(self.state_dir)
         self.models = models
         self.new = sum(1 for path in paths if _state_key(path) not in previous)
+        self.stand_ins = clip_stand_ins(models, self.profile)
         self.queue = list(paths)
         self.total = len(self.queue)
         self.done = 0
         return self
+
+    def _loaded_profile(self):
+        """The profile the catalog was built with (``build`` has already checked that it loads)."""
+        try:
+            return profiles_module.load(self.settings.profile)
+        except profiles_module.ProfileError:
+            return None
 
     def step(self) -> bool:
         """Make the picture of the next model and return whether more models wait."""
         if not self.queue:
             return False
         model = self.queue.pop(0)
-        self.pictures.append(previews_module.render([model], cache_dir=self.cache_dir)[0])
+        base = self.stand_ins.get(model)
+        stand_ins = {model: base} if base is not None else None
+        self.pictures.append(previews_module.render([model], cache_dir=self.cache_dir, stand_ins=stand_ins)[0])
         self.done += 1
         return bool(self.queue)
 
@@ -112,6 +133,43 @@ class RefreshJob:
         self.summary = summarize(self)
         _write_state(self.state_dir, [entry.glb_path for entry in self.models])
         return self
+
+
+def clip_stand_ins(models, profile) -> dict:
+    """Map every animation clip to the base model whose picture it should show (the profile's ``base_rules``).
+
+    A clip carries an armature and no mesh, so the preview cannot show it on its own (KIT-28). The catalog already
+    holds every model, so a rule is matched by kind and by the name suffix – "giant_scorpion_aim" is
+    "giant_scorpion" plus "_aim" – and the base is the model of that name in the same module. A clip whose base is
+    not in the library gets no stand-in, and the preview then lists it with a reason. Returns
+    ``{clip path: base path}``.
+    """
+    rules = getattr(profile, "base_rules", None) or []
+    if not rules:
+        return {}
+    by_name = {(entry.module, entry.kind, entry.name): entry for entry in models}
+    stand_ins = {}
+    for entry in models:
+        for rule in rules:
+            kinds = rule.get("kinds") or []
+            if kinds and entry.kind not in kinds:
+                continue
+            base_name = _base_name(entry.name, rule.get("suffixes") or [])
+            if base_name is None:
+                continue
+            base = by_name.get((entry.module, entry.kind, base_name))
+            if base is not None:
+                stand_ins[entry.glb_path] = base.glb_path
+                break
+    return stand_ins
+
+
+def _base_name(name: str, suffixes) -> str | None:
+    """The name of the base model a clip name is made from, or None when no suffix matches."""
+    for suffix in suffixes:
+        if suffix and len(name) > len(suffix) and name.endswith(suffix):
+            return name[: -len(suffix)]
+    return None
 
 
 def summarize(job: RefreshJob) -> str:
@@ -236,7 +294,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         job = RefreshJob(catalog_dir=self.catalog_dir or None, cache_dir=self.cache_dir or None)
         try:
             job.start()
-        except (library_module.LibraryError, previews_module.PreviewError) as error:
+        except (library_module.LibraryError, previews_module.PreviewError, settings_module.SettingsError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         self._job = job
