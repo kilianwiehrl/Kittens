@@ -68,12 +68,15 @@ about 1½–3 weeks more.
 
 ## Profile file (`profile.json`)
 
-A profile lives in `kittens/profiles/<id>/profile.json`; its folder id is what `modeler.local.json` names in
-`profile`. Game paths inside it are relative to the game project and may use globs and `{name}` / `{module}` /
-`{kind}` / `{id}` placeholders – a profile never holds a machine path (`load` refuses one).
+A profile lives in the game project's own `kittens/profile.json` (it wins) or in `kittens/profiles/<id>/profile.json`
+(the built-in fallback; its folder id is what `modeler.local.json` names in `profile` when the game has no profile).
+Every load looks for `<game_project>/kittens/profile.json` first. Game paths inside a profile are relative to the
+game project and may use globs and `{name}` / `{module}` / `{kind}` / `{id}` placeholders – a profile never holds a
+machine path (`load` refuses one).
 
 | Key | Required | Meaning |
 |---|---|---|
+| `format` | no | Profile format version, default `1`; a higher number needs a newer Kittens |
 | `name` | yes | Display name, e.g. "St. Operators" |
 | `model_folders` | yes | Folder patterns relative to the game project, e.g. `game/modules/*/models/*` |
 | `source_rules` | no | How a model's editable `.blend` is found: list of `{"kinds": [...], "folder": "tools/models/blend/{name}.blend"}`; `kinds` empty means every kind |
@@ -86,6 +89,11 @@ A profile lives in `kittens/profiles/<id>/profile.json`; its folder id is what `
 | `protected_list` | no | File listing hand-edited models never to overwrite |
 | `hooks` | no | Hook name -> script path (game project or profile folder) |
 
+`format` says which Kittens a profile needs: `1` is the current format, a missing field counts as 1, and a higher
+number is refused with "this profile needs a newer Kittens". A game's own profile may name `hooks`, but its scripts
+run only when the user allows that game in the add-on preferences (off by default); otherwise the hooks are dropped
+and the panel says so.
+
 Unknown keys are kept, not rejected, so a newer profile still loads with an older add-on. A broken file names the
 profile and the key in its message (`ProfileError`).
 
@@ -94,6 +102,9 @@ profile and the key in its message (`ProfileError`).
 What the profile relies on in the game project (paths relative to the game repository root). If the game changes one
 of these, the profile and the model check (`check.ps1`, KIT-9) are updated to match.
 
+- **Profile place and version:** the built-in copy is `kittens/profiles/st_operators/profile.json` with
+  `"format": 1`; a game's own `kittens/profile.json` wins. Moving this file into the game is a separate step and
+  needs no Kittens change.
 - **Model folders:** `game/modules/<module>/models/<kind>/…glb` (shooter kinds: `weapons`, `people`, `monsters`,
   `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
 - **Editable sources:** `tools/models/blend/<name>.blend` for every kind (weapons, buildings, people, monsters). Every

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The Kittens side panel (KIT-13, KIT-54, KIT-55).
+"""The Kittens side panel (KIT-13, KIT-54, KIT-55, KIT-64).
 
 One panel in the 3D view's sidebar (tab "Kittens") with big buttons: the "Open Kittens workspace" button, the
+line that says which profile is active and where it came from (the game project or the built-in one), the
 "Open model" box with the file browser button (KIT-55), the "Save model" box (folder, name, hand-edited checkbox,
 save button and how-to), then one box per tool section the registry reports (``core/registry.py`` →
 ``sections()``), each tool as a big button with its short how-to text underneath, wrapped to the sidebar's width so
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import bpy
 
-from ..core import open_model, registry
+from ..core import open_model, profiles, registry, settings as settings_module
 from ..core.save_model import ProtectedModelError, SaveError, save_model
 from .browser_open import draw_open_selected_box
 from .workspace import OPEN_WORKSPACE_ID, PANEL_CATEGORY
@@ -42,6 +43,7 @@ __all__ = [
     "KITTENS_OT_save_model_from_panel",
     "SAVE_PANEL_ID",
     "draw_open_box",
+    "draw_profile_line",
     "draw_save_box",
     "draw_sections",
     "draw_workspace_button",
@@ -49,6 +51,7 @@ __all__ = [
     "draw_last_error",
     "reset_save_transients",
     "sync_save_fields",
+    "load_panel_profile",
 ]
 
 
@@ -215,6 +218,30 @@ def draw_workspace_button(layout) -> None:
     column.operator(OPEN_WORKSPACE_ID, icon="WORKSPACE", text="Open Kittens workspace")
 
 
+def load_panel_profile(settings=None):
+    """The active profile for the panel, or None when there is none or it cannot be read (KIT-64)."""
+    try:
+        settings = settings if settings is not None else settings_module.load()
+        return profiles.load_active(settings)
+    except (settings_module.SettingsError, profiles.ProfileError):
+        return None
+
+
+def draw_profile_line(layout, settings=None) -> None:
+    """Say which profile is used and where it came from: the game project or the built-in one."""
+    column = layout.column(align=True)
+    profile = load_panel_profile(settings)
+    if profile is None:
+        column.label(text="Profile: none", icon="INFO")
+        return
+    column.label(text=f"Profile: {profile.name} ({profile.origin})", icon="INFO")
+    if profile.hooks_skipped:
+        draw_how_to(
+            column,
+            "Hook scripts of this game's profile were skipped. Allow them in the add-on preferences.",
+        )
+
+
 def how_to_width() -> int:
     """Characters that fit on one line of the side panel (about 7 px per character at the UI font size)."""
     width = getattr(getattr(bpy.context, "region", None), "width", 0) or 0
@@ -265,6 +292,7 @@ class KITTENS_PT_main(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         draw_workspace_button(layout)
+        draw_profile_line(layout)
         draw_open_box(layout)
         draw_open_selected_box(layout, context)
         draw_save_box(layout, context)

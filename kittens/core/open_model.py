@@ -214,11 +214,19 @@ def _remember_opened(path: Path) -> None:
 
 
 def _active_profile(settings: Settings):
-    """The profile the local settings name, or None when this machine names none."""
-    if settings is None or not settings.profile:
+    """The active profile (the game project's own first), or None when there is none to load.
+
+    No profile id and no game profile is not an error here: a plain ``.glb`` still opens in metres and +Y up. A
+    broken profile does raise, so a game's own profile is never skipped silently.
+    """
+    if settings is None:
+        return None
+    game = settings.game_project_path
+    has_game_profile = game is not None and (game / profiles_module.GAME_PROFILE).is_file()
+    if not settings.profile and not has_game_profile:
         return None
     try:
-        return profiles_module.load(settings.profile)
+        return profiles_module.load_active(settings)
     except profiles_module.ProfileError as error:
         raise OpenModelError(str(error)) from error
 

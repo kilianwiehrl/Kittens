@@ -293,8 +293,9 @@ Just one file:
 Machine paths for the tests come from `modeler.local.json` or `-Blender` / `KITTENS_BLENDER`; unlike `install.ps1`
 the runner does not search, so a test run never picks a Blender you did not name.
 
-Project profiles live in `kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in
-[`MODELER.md`](MODELER.md). The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
+Project profiles live in the game project's own `kittens/profile.json` (it wins) or in
+`kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in [`MODELER.md`](MODELER.md).
+The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
 
 ## Contributing
 
