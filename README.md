@@ -87,10 +87,11 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 | `blender` | Path of `blender.exe` for `install.ps1` and `tests\run.ps1`; empty lets `install.ps1` search. |
 | `godot` | Path of the Godot console exe; `check.ps1 -Godot` imports the saved copies with it. |
 | `game_project` | Root folder of the game project the active profile works on. |
-| `profile` | Id of the active project profile, e.g. `st_operators`. |
+| `profile` | Id of the built-in project profile, e.g. `st_operators`; used when the game has no `kittens/profile.json`. |
 
 `game_project` and `profile` together make the profile features work: the `.blend` source lookup and the protected
-list. Empty values switch both off silently.
+list. A game project with its own `kittens/profile.json` needs only `game_project`; that profile wins. Empty values
+switch the features off silently.
 
 With no settings file at all the add-on still opens models in metres and +Y up, without a source, and saves without
 the protected-list check. `install.ps1` finds Blender by itself when the file has no `"blender"`; `tests\run.ps1`
@@ -102,8 +103,8 @@ stops with an error instead, so a test run always uses the Blender you named.
 2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
 3. Click **Open model** in the **Open model** box, or press **F3**, type `Open model` and pick it.
 4. Blender's file browser opens. It lists only `.glb` and `.blend` model files, plus the folders to reach them, and
-   starts in your game project's model folder when the settings name a profile and a game project (St. Operators:
-   `game/modules`). Pick the model and click **Open model** in the browser.
+   starts in your game project's model folder when the settings name a game project and a profile (its own or a
+   built-in one; St. Operators: `game/modules`). Pick the model and click **Open model** in the browser.
 5. What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because
    that is the file you change. Without a source the `.glb` is imported into a **new, unsaved file**, scaled to the
    profile's units – so **Ctrl+S** can never overwrite another model by accident. Cancelling the browser changes
@@ -157,7 +158,7 @@ with that source for size, markers and bones only – the game build may bake it
 with no source of its own is compared with its base model's source. The game project is only read – the copies go to
 the temp folder, which is deleted after the run.
 
-The check needs `game_project` and `profile` in the settings file; without them it cannot start.
+The check needs `game_project` and a profile: the game's own `kittens/profile.json` or `profile` for a built-in one.
 
 | Command | What it does |
 |---|---|
@@ -263,7 +264,8 @@ The functions another issue or a tool may call. Their **parameter names are the 
 settings.load(path)  # settings for one file
 settings.find_file(path)
 profiles.list_ids(profiles_dir)  # profile folder names
-profiles.load(profile_id, profiles_dir)  # one profile.json, checked
+profiles.load(profile_id, profiles_dir)  # one built-in profile.json, checked
+profiles.load_active(settings)  # the game's own profile first, else the built-in one
 registry.discover(tools_dir)  # (tools, problems) without registering
 registry.tools()  # the registered tools
 registry.sections()  # {section: [Tool]} for the panel
@@ -298,8 +300,9 @@ Just one file:
 Machine paths for the tests come from `modeler.local.json` or `-Blender` / `KITTENS_BLENDER`; unlike `install.ps1`
 the runner does not search, so a test run never picks a Blender you did not name.
 
-Project profiles live in `kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in
-[`MODELER.md`](MODELER.md). The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
+Project profiles live in the game project's own `kittens/profile.json` (it wins) or in
+`kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in [`MODELER.md`](MODELER.md).
+The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
 
 ## Contributing
 

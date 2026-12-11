@@ -5,6 +5,12 @@ A profile is a folder ``kittens/profiles/<id>/`` with a ``profile.json`` and opt
 everything game-specific: where the models, their editable sources and icons are, units and axes, marker names, which
 models are protected, and which scripts do fitting or rigging. The core never hard-codes one game.
 
+A game project can ship its own profile at ``<game_project>/kittens/profile.json`` (KIT-64). :func:`load_active` uses
+it first and falls back to the built-in ``kittens/profiles/<id>/profile.json`` named by the settings. Its ``format``
+says which Kittens the profile needs – a number this Kittens does not know is refused with "this profile needs a
+newer Kittens", and a missing field counts as 1. Hook scripts of a game's own profile are dropped until the user
+allows that game in the add-on preferences (off by default), so code from a game repository never runs silently.
+
 Paths in a profile are relative to the game project from the local settings (``Settings.game_project``); a profile
 never holds a machine path – :func:`load` refuses one. The keys and what they mean are written down in ``MODELER.md``
 ("Profile file"); the St. Operators profile follows the contract in ``MODELER.md``. Unknown keys are kept in
@@ -20,6 +26,9 @@ from pathlib import Path
 
 PROFILES_DIR = Path(__file__).resolve().parent.parent / "profiles"
 PROFILE_FILE = "profile.json"
+GAME_PROFILE = Path("kittens") / PROFILE_FILE  # a game project's own profile, relative to its root
+GAME_PROFILE_ID = "game"  # the id a game's own profile is loaded with
+FORMAT = 1  # the profile format this Kittens reads; a higher number needs a newer Kittens
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
 
 
@@ -33,7 +42,7 @@ class Profile:
 
     id: str
     name: str
-    root: Path  # the profile's folder (hook scripts are relative to it)
+    root: Path  # base for relative hook scripts: the profile folder, or the game project for a game profile
     model_folders: list[str] = field(default_factory=list)  # globs relative to the game project, e.g. "game/modules/*/models/*"
     source_rules: list[dict] = field(default_factory=list)  # how to find a model's editable .blend source
     base_rules: list[dict] = field(default_factory=list)  # how a clip finds the base model it is checked against
@@ -45,6 +54,15 @@ class Profile:
     protected_list: str = ""  # file (relative to the game project) listing hand-edited models never to overwrite
     hooks: dict[str, str] = field(default_factory=dict)  # hook name -> script path (game project or profile folder)
     extra: dict = field(default_factory=dict)  # keys this version does not know yet
+    format: int = FORMAT  # profile format version; a higher one needs a newer Kittens
+    source: Path | None = None  # the profile.json this profile came from
+    from_game: bool = False  # True when <game_project>/kittens/profile.json was used
+    hooks_skipped: bool = False  # the game's hooks were not allowed and were dropped
+
+    @property
+    def origin(self) -> str:
+        """Where the profile came from, for the panel and the check: "from the game project" or "built-in"."""
+        return "from the game project" if self.from_game else "built-in"
 
 
 def list_ids(profiles_dir: str | os.PathLike | None = None) -> list[str]:
@@ -78,6 +96,89 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
         known = list_ids(base)
         hint = f" Known profiles: {', '.join(known)}." if known else ""
         raise ProfileError(f"Profile '{profile_id}' not found: {file} has no {PROFILE_FILE}.{hint}")
+    return _from_file(file, profile_id, root, from_game=False)
+
+
+def load_game(game_project: str | os.PathLike) -> Profile | None:
+    """Load the profile a game project ships at ``<game_project>/kittens/profile.json``, or return None.
+
+    The file has the same format as a built-in profile. Its root is the game project, so relative hook scripts
+    point into the game (e.g. ``tools/models/fit_gear.py``). A broken file raises :class:`ProfileError` that names it.
+    """
+    file = Path(game_project) / GAME_PROFILE
+    if not file.is_file():
+        return None
+    try:
+        return _from_file(file, GAME_PROFILE_ID, Path(game_project), from_game=True)
+    except ProfileError as error:
+        raise ProfileError(f"Game profile {file}: {error}") from error
+
+
+def load_active(
+    settings=None, *, hooks_allowed: bool | None = None, required: bool = True
+) -> Profile | None:
+    """Return the active profile: the game project's own profile first, else the built-in one.
+
+    ``settings`` defaults to the local settings; the game project in them decides whether
+    ``<game_project>/kittens/profile.json`` exists and wins. Without one the built-in profile named by
+    ``settings.profile`` is loaded with :func:`load`. ``hooks_allowed`` says whether the game's hook scripts may
+    run; None reads the add-on preference (:func:`game_hooks_allowed`, off by default). A game profile whose hooks
+    are not allowed loads them as ``{}`` and sets :attr:`Profile.hooks_skipped`, so the panel can say so.
+    ``required=False`` returns None instead of raising when neither profile exists; opening and saving then work
+    with the plain defaults.
+    """
+    from . import settings as settings_module
+
+    settings = settings if settings is not None else settings_module.load()
+    game = settings.game_project_path
+    if game is not None:
+        profile = load_game(game)
+        if profile is not None:
+            allowed = hooks_allowed if hooks_allowed is not None else game_hooks_allowed(game)
+            if profile.hooks and not allowed:
+                profile.hooks = {}
+                profile.hooks_skipped = True
+            return profile
+    if not settings.profile:
+        if not required:
+            return None
+        where = f"{game / GAME_PROFILE} does not exist and " if game is not None else ""
+        raise ProfileError(
+            f"No profile: {where}the settings name none. Set \"profile\" in modeler.local.json."
+        )
+    return load(settings.profile)
+
+
+def game_hooks_allowed(game_project: str | os.PathLike, preferences=None) -> bool:
+    """Whether the user allowed this game project's hook scripts in the add-on preferences.
+
+    The preference holds the one game project the user allowed; it is empty by default, so no game's hooks run.
+    ``preferences`` defaults to the add-on's; without the add-on (scripts, tests) no game's hooks are allowed.
+    """
+    if preferences is None:
+        preferences = _addon_preferences()
+    if preferences is None:
+        return False
+    allowed = getattr(preferences, "game_hooks_game", "")
+    if not allowed:
+        return False
+    return os.path.normcase(str(Path(allowed))) == os.path.normcase(str(Path(game_project)))
+
+
+def _addon_preferences():
+    """The Kittens add-on preferences, or None outside Blender or while the add-on is not enabled."""
+    try:
+        import bpy
+    except ImportError:
+        return None
+    from . import settings as settings_module
+
+    addon = bpy.context.preferences.addons.get(settings_module.ADDON_PACKAGE)
+    return getattr(addon, "preferences", None) if addon is not None else None
+
+
+def _from_file(file: Path, profile_id: str, root: Path, *, from_game: bool) -> Profile:
+    """Read, check and fill one ``profile.json`` (``load`` and ``load_game`` both come here)."""
     try:
         data = json.loads(file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
@@ -85,6 +186,7 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
     if not isinstance(data, dict):
         raise ProfileError(f"Profile '{profile_id}': {PROFILE_FILE} must hold a JSON object")
 
+    format_version = _format_version(data, profile_id)
     model_folders = _required_texts(data, "model_folders", profile_id)
     source_rules = _source_rules(data, profile_id)
     base_rules = _base_rules(data, profile_id)
@@ -115,7 +217,25 @@ def load(profile_id: str, profiles_dir: str | os.PathLike | None = None) -> Prof
         protected_list=protected_list,
         hooks=hooks,
         extra=data,  # every key the helpers above did not take
+        format=format_version,
+        source=file,
+        from_game=from_game,
     )
+
+
+def _format_version(data: dict, profile_id: str) -> int:
+    """Return the profile's ``format``; missing counts as 1, a number above :data:`FORMAT` is refused."""
+    if "format" not in data:
+        return FORMAT
+    value = data.pop("format")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ProfileError(f"Profile '{profile_id}': 'format' must be a whole number of 1 or more, not {value!r}")
+    if value > FORMAT:
+        raise ProfileError(
+            f"Profile '{profile_id}' is format {value}: this profile needs a newer Kittens "
+            f"(this one reads format {FORMAT})."
+        )
+    return value
 
 
 def _check_id(profile_id: str) -> None:
