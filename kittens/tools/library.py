@@ -4,9 +4,10 @@
 The button does in one step what the two core parts offer on their own: ``core/library.py`` builds the catalog of
 every model of the active profile, and ``core/previews.py`` makes the picture of every model that has none yet (or
 whose file changed since). The pictures are made **one model per step** instead of in one long call, so Blender
-keeps drawing while the button works: a progress bar in the header shows how many models are done, Esc stops the
-job, and the status bar plus a report line show the short summary, e.g. "124 models, 3 new". The panel
-(``ui/panel.py``) has no room for the summary and belongs to another issue.
+keeps drawing while the button works: the header's progress bar counts the finished models, Esc stops the job, and
+the status bar plus a report line show the short summary, e.g. "124 models, 3 new". The panel (``ui/panel.py``)
+has no room for the summary and belongs to another issue. One refresh runs at a time – a second click finds a grey
+button, because two jobs would share one progress bar and write the cache at the same time.
 
 "3 new" counts the models the catalog did not have at the last refresh. Which models those were is remembered in
 ``library.json`` in the preview cache folder – outside the repository and the game project, like the pictures.
@@ -18,7 +19,6 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import bpy
@@ -37,33 +37,15 @@ STATE_FILE = "library.json"  # the models of the last refresh, kept next to the 
 STATE_KEY = "models"
 STEP_SECONDS = 0.15  # how much work one update may do before Blender draws again
 
-
-@dataclass
-class Refresh:
-    """What one refresh found and did."""
-
-    models: list = field(default_factory=list)  # library.ModelEntry, the whole catalog
-    pictures: list = field(default_factory=list)  # previews.Preview, one per model that was done
-    new: int = 0  # models the previous refresh did not have
-    summary: str = ""  # the short line the button ends with
-
-    @property
-    def failed(self) -> list:
-        """The models that got no picture, with the reason."""
-        return [picture for picture in self.pictures if not picture.ok]
-
-    @property
-    def rendered(self) -> int:
-        """How many pictures this refresh made (a picture taken from the cache does not count)."""
-        return sum(1 for picture in self.pictures if picture.rendered)
+_running = None  # the job of the refresh in progress, so a second click cannot start another
 
 
 class RefreshJob:
-    """One refresh in steps: build the catalog, then one preview picture per :meth:`step`.
+    """One refresh: the catalog, the picture of every model, and the summary line.
 
-    The progress bar is fed from :attr:`done` and :attr:`total`, so it shows the real work and ends at the real
-    end – a model that failed is still a finished step. A cancelled job keeps the created pictures but not the
-    "new" list, so the models stay new until a full refresh remembers them.
+    :meth:`start` reads the catalog, :meth:`step` makes one picture, and :func:`work_step` runs steps for a short
+    while and reports the progress, which is what the button and :func:`refresh` both use. A stopped job keeps the
+    pictures it made but not the "new" list, so the models stay new until a full refresh remembers them.
     """
 
     def __init__(self, settings=None, profile=None, catalog_dir=None, cache_dir=None):
@@ -71,7 +53,10 @@ class RefreshJob:
         self.profile = profile
         self.catalog_dir = catalog_dir
         self.cache_dir = cache_dir
-        self.result = Refresh()
+        self.models: list = []  # library.ModelEntry, the whole catalog
+        self.pictures: list = []  # previews.Preview, one per model that was done
+        self.new = 0  # models the previous refresh did not have
+        self.summary = ""  # the short line the button ends with
         self.queue: list = []  # the models still waiting for their picture
         self.total = 0
         self.done = 0
@@ -86,7 +71,17 @@ class RefreshJob:
         """How many models are still waiting for their picture."""
         return len(self.queue)
 
-    def start(self) -> Refresh:
+    @property
+    def failed(self) -> list:
+        """The models that got no picture, with the reason."""
+        return [picture for picture in self.pictures if not picture.ok]
+
+    @property
+    def rendered(self) -> int:
+        """How many pictures this refresh made (a picture taken from the cache does not count)."""
+        return sum(1 for picture in self.pictures if picture.rendered)
+
+    def start(self):
         """Build the catalog and queue every model.
 
         Raises :class:`kittens.core.library.LibraryError` when there is no game project or profile to read.
@@ -96,39 +91,54 @@ class RefreshJob:
         )
         paths = [entry.glb_path for entry in models]
         previous = _read_state(self.state_dir)
-        self.result.models = models
-        self.result.new = sum(1 for path in paths if _state_key(path) not in previous)
+        self.models = models
+        self.new = sum(1 for path in paths if _state_key(path) not in previous)
         self.queue = list(paths)
         self.total = len(self.queue)
         self.done = 0
-        return self.result
+        return self
 
     def step(self) -> bool:
         """Make the picture of the next model and return whether more models wait."""
         if not self.queue:
             return False
         model = self.queue.pop(0)
-        self.result.pictures.append(previews_module.render([model], cache_dir=self.cache_dir)[0])
+        self.pictures.append(previews_module.render([model], cache_dir=self.cache_dir)[0])
         self.done += 1
         return bool(self.queue)
 
-    def finish(self) -> Refresh:
+    def finish(self):
         """Write the summary and remember this catalog as the one the next refresh compares with."""
-        self.result.summary = summarize(self.result)
-        _write_state(self.state_dir, [entry.glb_path for entry in self.result.models])
-        return self.result
+        self.summary = summarize(self)
+        _write_state(self.state_dir, [entry.glb_path for entry in self.models])
+        return self
 
 
-def summarize(result: Refresh) -> str:
+def summarize(job: RefreshJob) -> str:
     """Return the short line the button ends with: "124 models, 3 new", plus models without a picture."""
-    text = f"{_count(len(result.models), 'model')}, {_count(result.new, 'new')}"
-    failed = result.failed
+    text = f"{_count(len(job.models), 'model')}, {_count(job.new, 'new')}"
+    failed = job.failed
     if failed:
         text += f"; {_count(len(failed), 'model')} without a picture"
     return text
 
 
-def refresh(settings=None, profile=None, catalog_dir=None, cache_dir=None) -> Refresh:
+def work_step(job: RefreshJob, budget: float = STEP_SECONDS, on_progress=None) -> bool:
+    """Make pictures for up to ``budget`` seconds, then hand the counts to ``on_progress(done, total)``.
+
+    This is one update of the button: the window gets a moment to draw, and the progress bar moves to the real
+    number of finished models. ``budget=0`` does no work and reports the current counts. Returns True while models
+    still wait.
+    """
+    deadline = time.monotonic() + budget
+    while job.remaining and time.monotonic() < deadline:
+        job.step()
+    if on_progress is not None:
+        on_progress(job.done, job.total)
+    return bool(job.remaining)
+
+
+def refresh(settings=None, profile=None, catalog_dir=None, cache_dir=None) -> RefreshJob:
     """Refresh the library without the interface: build the catalog, then every picture, in one go.
 
     This is what ``--background`` and the tests use; the button in Blender does the same in steps so it can show
@@ -182,6 +192,13 @@ def _write_state(folder: Path, paths) -> None:
         print(f"Kittens: cannot remember the library in {directory}: {error}")
 
 
+def _release(job) -> None:
+    """Free the button again once its job has stopped."""
+    global _running
+    if _running is job:
+        _running = None
+
+
 class KITTENS_OT_refresh_library(bpy.types.Operator):
     """Build the model catalog and make the missing preview pictures"""
 
@@ -190,25 +207,33 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
     bl_description = "Read the model folders, make the missing preview pictures and show a short summary"
     bl_options = {"REGISTER"}
 
-    # For scripts and tests: the panel button leaves both empty, so the default folders apply.
+    # For scripts and tests; hidden, so the redo panel shows only the label. The panel button sends nothing.
     catalog_dir: bpy.props.StringProperty(
         name="Catalog folder",
         description="Where the Blender asset catalog is written",
         subtype="DIR_PATH",
         default="",
+        options={"HIDDEN"},
     )
     cache_dir: bpy.props.StringProperty(
         name="Picture folder",
         description="Where the preview pictures are kept",
         subtype="DIR_PATH",
         default="",
+        options={"HIDDEN"},
     )
 
+    @classmethod
+    def poll(cls, context):
+        """One refresh at a time (the button greys out while one runs)."""
+        return _running is None
+
     def execute(self, context):
-        job = RefreshJob(
-            catalog_dir=self.catalog_dir or None,
-            cache_dir=self.cache_dir or None,
-        )
+        global _running
+        if _running is not None:
+            self.report({"WARNING"}, "The library is being refreshed already. Wait until it is done.")
+            return {"CANCELLED"}
+        job = RefreshJob(catalog_dir=self.catalog_dir or None, cache_dir=self.cache_dir or None)
         try:
             job.start()
         except (library_module.LibraryError, previews_module.PreviewError) as error:
@@ -217,28 +242,26 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         self._job = job
         if bpy.app.background or getattr(context, "window", None) is None:
             return self._run_all(context)
-        self._progress(context, begin=True)
+        _running = job
+        self._begin_progress(context)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
+        try:
+            return self._update(context, event)
+        except Exception as error:  # noqa: BLE001 – an error must not leave the button greyed out for the session
+            return self._stop(context, {"ERROR"}, f"Cannot refresh the library: {error}")
+
+    def _update(self, context, event):
+        """One update of the modal job: start it, stop it, or do the next piece of work."""
         if event.type == "ESC":
-            self._progress(context, end=True)
-            self._status(context, "")
-            self.report(
-                {"WARNING"},
-                f"Library refresh stopped: {_count(self._job.done, 'model')} of {self._job.total} done",
-            )
-            return {"CANCELLED"}
+            done = _count(self._job.done, "model")
+            return self._stop(context, {"WARNING"}, f"Library refresh stopped: {done} of {self._job.total} done")
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
-        try:
-            self._work()
-        except Exception as error:  # noqa: BLE001 – the progress bar must never keep running
-            self._progress(context, end=True)
-            self.report({"ERROR"}, f"Cannot refresh the library: {error}")
-            return {"CANCELLED"}
-        if self._job.remaining:
+        more = work_step(self._job, on_progress=lambda done, _total: self._progress(context, done))
+        if more:
             return {"RUNNING_MODAL"}
         return self._finish(context)
 
@@ -249,36 +272,47 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
                 pass
         except Exception as error:  # noqa: BLE001 – the caller gets one message, not a half job
             self.report({"ERROR"}, f"Cannot refresh the library: {error}")
+            self._status(context, "")
             return {"CANCELLED"}
         return self._finish(context)
 
-    def _work(self) -> None:
-        """Make pictures for up to :data:`STEP_SECONDS`, then let Blender draw again."""
-        deadline = time.monotonic() + STEP_SECONDS
-        while self._job.remaining and time.monotonic() < deadline:
-            self._job.step()
-
     def _finish(self, context):
-        self._progress(context, end=True)
-        result = self._job.finish()
-        self.report({"INFO"}, result.summary)
-        self._status(context, result.summary)
+        """End the progress bar, show the summary and free the button."""
+        self._end_progress(context)
+        _release(self._job)
+        self._job.finish()
+        self.report({"INFO"}, self._job.summary)
+        self._status(context, self._job.summary)
         return {"FINISHED"}
 
-    def _progress(self, context, begin: bool = False, end: bool = False) -> None:
-        """Feed the header's progress bar; nothing to show without an interface."""
+    def _stop(self, context, level, message):
+        """End the progress bar, say why the job stopped and free the button."""
+        self._end_progress(context)
+        _release(self._job)
+        self._status(context, "")
+        self.report(level, message)
+        return {"CANCELLED"}
+
+    def _begin_progress(self, context) -> None:
         if bpy.app.background:
             return
         window_manager = context.window_manager
-        if begin:
-            window_manager.progress_begin(0, max(self._job.total, 1))
-        if end:
-            window_manager.progress_end()
+        window_manager.progress_begin(0, max(self._job.total, 1))
+        window_manager.progress_update(0)
+
+    def _progress(self, context, done: int) -> None:
+        """Move the header's progress bar to the finished models and let the window draw it."""
+        if bpy.app.background:
             return
-        window_manager.progress_update(self._job.done)
+        context.window_manager.progress_update(done)
         area = getattr(context, "area", None)
         if area is not None:
             area.tag_redraw()
+
+    def _end_progress(self, context) -> None:
+        if bpy.app.background:
+            return
+        context.window_manager.progress_end()
 
     def _status(self, context, text: str) -> None:
         """Keep the summary in the status bar (or clear it), where the user still sees it after the job."""

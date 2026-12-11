@@ -227,7 +227,33 @@ def test_progress_counts_the_models_one_by_one():
     assert (job.done, job.remaining) == (1, 1), (job.done, job.remaining)
     assert job.step() is False, "the last model finishes the job"
     assert (job.done, job.remaining) == (2, 0), (job.done, job.remaining)
-    assert job.finish().summary == "2 models, 2 new", job.result.summary
+    job.finish()
+    assert job.summary == "2 models, 2 new", job.summary
+
+
+def test_one_update_reports_the_progress_to_the_button():
+    root = _game("update", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("update")
+    job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    job.start()
+    seen = []
+
+    assert tool.work_step(job, 0.0, on_progress=lambda done, total: seen.append((done, total))) is True
+    assert seen == [(0, 2)], seen  # no time, no work – but the bar starts at the real count
+    assert tool.work_step(job, 60.0, on_progress=lambda done, total: seen.append((done, total))) is False
+    assert seen == [(0, 2), (2, 2)], seen
+    assert job.done == 2, job.done
+
+
+def test_one_refresh_at_a_time():
+    tool._running = object()
+    try:
+        assert tool.KITTENS_OT_refresh_library.poll(None) is False, "a second click must find a grey button"
+    finally:
+        tool._running = None
+    assert tool.KITTENS_OT_refresh_library.poll(None) is True
+    tool._release(tool.RefreshJob())
+    assert tool._running is None, "a stopped job must free the button"
 
 
 def test_a_stopped_refresh_keeps_the_models_new():
@@ -250,8 +276,10 @@ def test_the_memory_lives_next_to_the_pictures_outside_the_repository():
 
 
 def test_the_summary_names_the_numbers():
-    assert tool.summarize(tool.Refresh()) == "0 models, 0 new"
-    assert tool.summarize(tool.Refresh(models=[1], new=1)) == "1 model, 1 new"
+    assert tool.summarize(tool.RefreshJob()) == "0 models, 0 new"
+    one = tool.RefreshJob()
+    one.models, one.new = [1], 1
+    assert tool.summarize(one) == "1 model, 1 new"
 
 
 if __name__ == "__main__":
