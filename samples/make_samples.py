@@ -91,9 +91,16 @@ def _action(rig, bone: str, name: str) -> None:
 
 
 def _save_source(name: str) -> Path:
+    """Write the scene (and every action) as the model's ``.blend`` source, without any interface data.
+
+    ``save_as_mainfile`` would also save the window and its file browser, whose default folder is the user's home
+    (a personal path in a public repository, KIT-65 review). ``libraries.write`` writes only the data blocks given
+    and what they use; opening the file still shows the scene, since Kittens opens sources with ``load_ui=False``.
+    """
     target = SOURCES / f"{name}.blend"
     target.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(target), compress=True)
+    blocks = {bpy.context.scene, *bpy.data.actions}
+    bpy.data.libraries.write(str(target), blocks, fake_user=True, compress=True)
     return target
 
 

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Fail when a tracked file contains this machine's user name, email or local paths.
 
-The check reads ``git ls-files`` in the repository (``--root`` is for tests) and skips binary files. It looks for
+The check reads ``git ls-files`` in the repository (``--root`` is for tests). In binary files (``.glb``, ``.blend``,
+unpacked first when compressed) it checks the text strings for this machine's name, email and home folder and for
+any ``Users``/``home`` folder; compressed files need the ``zstandard`` module, which Blender's Python has. It looks for
 the git user's name and email, the current home folder, the machine paths in the git-ignored ``modeler.local.json``
 when that file exists, other drive/home paths, and emails. Fake paths used by the repository's own tests and
 placeholders such as ``C:/path/to`` in the example settings are explicitly allowed; the public GitHub owner is not
@@ -32,6 +34,10 @@ POSIX_PATH = re.compile(
     r"(?<![\w./:*?<>{}[\]()$%!~@-])/(?:[A-Za-z0-9_.~%+@-]+/?)+[A-Za-z0-9_.~%+@-]"
 )
 WINDOWS_ROOTED_PATH = re.compile(r"(?<![\w\\:.])\\[A-Za-z0-9_.-]{2,}(?:\\[A-Za-z0-9_.-]{2,})+")
+# In binary files: the home folder of any user (a "Users" or "home" folder under a drive or the root).
+HOME_FOLDER = re.compile(r"(?:[A-Za-z]:[\\/]|/)(?:Users|home)[\\/][^\\/\s]+", re.IGNORECASE)
+PRINTABLE_RUN = re.compile(rb"[ -~]{4,}")  # four or more printable ASCII characters
+ZSTD_MAGIC = bytes.fromhex("28b52ffd")  # Blender writes compressed .blend files as zstd frames
 
 # Paths deliberately used by the repository's examples and tests. They are not this machine's private paths.
 ALLOWED_PATHS = (
@@ -157,7 +163,12 @@ def _line_findings(
     return reasons
 
 
-def _scan(root: Path, tracked: list[str], name: str, email: str) -> list[tuple[str, int, str]]:
+def _scan(
+    root: Path, tracked: list[str], name: str, email: str, skipped: list[str] | None = None
+) -> list[tuple[str, int, str]]:
+    """Findings as ``(file, line, reason)``; line 0 for a binary file. Compressed files that cannot be unpacked
+    here are added to ``skipped``."""
+    skipped = skipped if skipped is not None else []
     local_paths = _local_paths(root)
     public_handle = _public_handle(root)
     findings: list[tuple[str, int, str]] = []
@@ -168,12 +179,53 @@ def _scan(root: Path, tracked: list[str], name: str, email: str) -> list[tuple[s
         except OSError as error:
             findings.append((relative, 0, f"cannot read: {error}"))
             continue
-        if b"\0" in data:  # binary asset; Git tracks it, but it has no source text to leak a path in
+        if b"\0" in data or data.startswith(ZSTD_MAGIC):
+            # A binary (a .glb, a .blend) can still carry a path: Blender saves the file browser's folder with the
+            # interface (KIT-65 review). Its text strings are checked for this machine's private values only.
+            strings = binary_strings(data)
+            if strings is None:
+                skipped.append(relative)
+                continue
+            for reason in sorted({r for s in strings for r in _binary_findings(s, name, email, local_paths)}):
+                findings.append((relative, 0, reason))
             continue
         for line_number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
             for reason in _line_findings(line, name, email, local_paths, public_handle):
                 findings.append((relative, line_number, reason))
     return findings
+
+
+def binary_strings(data: bytes) -> list[str] | None:
+    """The printable ASCII runs of a binary file, unpacked first when it is zstd-compressed (a ``.blend``).
+
+    Returns None for a compressed file when the ``zstandard`` module is missing: plain Python has none, Blender's
+    Python has it, so the test suite (run in Blender) always checks every file.
+    """
+    if data.startswith(ZSTD_MAGIC):
+        try:
+            import io
+
+            import zstandard
+        except ImportError:
+            return None
+        reader = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data), read_across_frames=True)
+        data = reader.read()
+    return [match.group(0).decode("ascii") for match in PRINTABLE_RUN.finditer(data)]
+
+
+def _binary_findings(text: str, name: str, email: str, local_paths: list[str]) -> list[str]:
+    """Private values in one string of a binary: no generic path patterns, binary data is full of slashes."""
+    reasons: list[str] = []
+    normalized = text.replace("\\", "/").casefold()
+    if HOME_FOLDER.search(text) or any(
+        value.replace("\\", "/").casefold() in normalized for value in local_paths
+    ):
+        reasons.append("local path in a binary file")
+    if any(part.casefold() in text.casefold() for part in _name_parts(name)):
+        reasons.append("user name in a binary file")
+    if email and email.casefold() in text.casefold():
+        reasons.append("email in a binary file")
+    return reasons
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -188,9 +240,16 @@ def main(arguments: list[str] | None = None) -> int:
     if tracked is None:
         return 2
 
-    findings = _scan(root, tracked, _git_config(root, "user.name"), _git_config(root, "user.email"))
+    skipped: list[str] = []
+    findings = _scan(root, tracked, _git_config(root, "user.name"), _git_config(root, "user.email"), skipped)
     for relative, line_number, reason in findings:
         print(f"{relative}:{line_number}: {reason}")
+    if skipped:
+        # Not a failure: tests\run.ps1 runs the same scan inside Blender, which can unpack them.
+        print(
+            f"Note: {len(skipped)} compressed file(s) not checked here (no 'zstandard' module); "
+            "tests\\run.ps1 checks them inside Blender."
+        )
     if findings:
         print(f"Private-data check failed: {len(findings)} finding(s) in {len(tracked)} tracked files.")
         return 1

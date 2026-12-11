@@ -24,6 +24,10 @@ rebuilds every model and its `.blend` source with Blender (`hand_edited.txt` is 
 & "C:\path\to\blender.exe" -b --factory-startup --python-exit-code 1 --python samples\make_samples.py
 ```
 
+The sources are written with `bpy.data.libraries.write`, so they hold the scene and its data but no window layout:
+a normal save would also store the file browser's last folder, which is a path on the machine that built them.
+`tests/check_private.py` unpacks every tracked `.blend` and fails on a home folder path in one.
+
 The folder is kept tiny on purpose: each `.glb` is well below 100 KB and the whole folder is well below 2 MB.
 The monster clip has its base model's two-bone armature, one action of its own and no mesh, so the model
 browser shows the base model as its stand-in. The layout is defined by the `example` profile (`model_folders`
