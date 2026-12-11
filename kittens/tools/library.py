@@ -36,14 +36,15 @@ NAME = "Refresh library"
 SECTION = "Library"
 BL_IDNAME = "kittens.refresh_library"
 HOW_TO = (
-    "Click this button: Kittens reads all model folders, makes the missing preview pictures and shows how many "
-    "models there are and how many are new since the last refresh."
+    "Click this button: Kittens reads all model folders, makes the missing preview pictures, and shows the result "
+    "in the status bar at the bottom, e.g. \"124 models, 3 new\". Press Esc to stop it."
 )
 STATE_FILE = "library.json"  # the models of the last refresh, kept next to the preview pictures
 STATE_KEY = "models"
 STEP_SECONDS = 0.15  # how much work one update may do before Blender draws again
+STALE_SECONDS = 60  # a refresh that has not worked for this long lost its window and frees its button
 
-_running = None  # the job of the refresh in progress, so a second click cannot start another
+_running = None  # (job, when it last worked) of the refresh in progress: one at a time
 
 
 class RefreshJob:
@@ -250,11 +251,29 @@ def _write_state(folder: Path, paths) -> None:
         print(f"Kittens: cannot remember the library in {directory}: {error}")
 
 
+def _claim(job) -> None:
+    """Take the button for ``job``: a second click is grey until it is done."""
+    global _running
+    _running = (job, time.monotonic())
+
+
+def _touch(job) -> None:
+    """Say that ``job`` is still working (its progress bar moved)."""
+    global _running
+    if _running is not None and _running[0] is job:
+        _running = (job, time.monotonic())
+
+
 def _release(job) -> None:
     """Free the button again once its job has stopped."""
     global _running
-    if _running is job:
+    if _running is not None and _running[0] is job:
         _running = None
+
+
+def busy() -> bool:
+    """True while a refresh works; one that stopped working (window closed, file loaded) frees its button."""
+    return _running is not None and time.monotonic() - _running[1] < STALE_SECONDS
 
 
 class KITTENS_OT_refresh_library(bpy.types.Operator):
@@ -284,11 +303,10 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         """One refresh at a time (the button greys out while one runs)."""
-        return _running is None
+        return not busy()
 
     def execute(self, context):
-        global _running
-        if _running is not None:
+        if busy():
             self.report({"WARNING"}, "The library is being refreshed already. Wait until it is done.")
             return {"CANCELLED"}
         job = RefreshJob(catalog_dir=self.catalog_dir or None, cache_dir=self.cache_dir or None)
@@ -300,7 +318,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         self._job = job
         if bpy.app.background or getattr(context, "window", None) is None:
             return self._run_all(context)
-        _running = job
+        _claim(job)
         self._begin_progress(context)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -322,6 +340,15 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         if more:
             return {"RUNNING_MODAL"}
         return self._finish(context)
+
+    def cancel(self, context):
+        """Blender dropped the job (window closed, file loaded): free the button and the progress bar."""
+        try:
+            self._end_progress(context)
+        except Exception:  # noqa: BLE001 – a cancelled job has no window left to clean up
+            pass
+        if getattr(self, "_job", None) is not None:
+            _release(self._job)
 
     def _run_all(self, context):
         """Do the whole job at once, for ``--background`` and a call without a window."""
@@ -352,6 +379,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         return {"CANCELLED"}
 
     def _begin_progress(self, context) -> None:
+        _touch(self._job)
         if bpy.app.background:
             return
         window_manager = context.window_manager
@@ -360,6 +388,7 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
 
     def _progress(self, context, done: int) -> None:
         """Move the header's progress bar to the finished models and let the window draw it."""
+        _touch(self._job)
         if bpy.app.background:
             return
         context.window_manager.progress_update(done)
@@ -378,8 +407,8 @@ class KITTENS_OT_refresh_library(bpy.types.Operator):
         if workspace is None or not hasattr(workspace, "status_text_set"):
             return
         try:
-            workspace.status_text_set(f"Kittens: {text}" if text else "")
-        except (AttributeError, RuntimeError):
+            workspace.status_text_set(f"Kittens: {text}" if text else None)  # None clears the old line
+        except (AttributeError, TypeError, RuntimeError):
             pass
 
 

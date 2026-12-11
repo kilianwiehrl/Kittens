@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -312,14 +313,30 @@ def test_one_update_reports_the_progress_to_the_button():
 
 
 def test_one_refresh_at_a_time():
-    tool._running = object()
+    job = tool.RefreshJob()
+    tool._claim(job)
     try:
+        assert tool.busy() is True
         assert tool.KITTENS_OT_refresh_library.poll(None) is False, "a second click must find a grey button"
     finally:
-        tool._running = None
+        tool._release(job)
+    assert tool.busy() is False, "a stopped job must free the button"
     assert tool.KITTENS_OT_refresh_library.poll(None) is True
-    tool._release(tool.RefreshJob())
-    assert tool._running is None, "a stopped job must free the button"
+
+
+def test_a_lost_refresh_frees_the_button_again():
+    """A window that closes or a file that loads drops the job; the button must not stay grey for the session."""
+    job = tool.RefreshJob()
+    tool._claim(job)
+    try:
+        tool._running = (job, time.monotonic() - tool.STALE_SECONDS - 1)
+        assert tool.busy() is False, "a refresh that stopped working must not lock the button"
+        assert tool.KITTENS_OT_refresh_library.poll(None) is True
+        tool._touch(job)
+        assert tool.busy() is True, "a refresh that works again is running again"
+    finally:
+        tool._release(job)
+    assert tool.busy() is False
 
 
 def test_a_stopped_refresh_keeps_the_models_new():
