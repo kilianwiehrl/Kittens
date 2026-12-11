@@ -21,7 +21,8 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
 
 - **Blender 5.2** or newer (Kittens is a Blender extension). The installer's search takes only 5.2; name a
   newer Blender with `-Blender`, `KITTENS_BLENDER` or `"blender"`.
-- **Windows** with PowerShell for `install.ps1` and `tests\run.ps1`. The add-on itself is plain Blender Python.
+- **Windows** with PowerShell for `install.ps1`, `check.ps1` and `tests\run.ps1`. The add-on itself is plain Blender
+  Python.
 
 ## Install
 
@@ -84,7 +85,7 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 | Key | What it is |
 |---|---|
 | `blender` | Path of `blender.exe` for `install.ps1` and `tests\run.ps1`; empty lets `install.ps1` search. |
-| `godot` | Path of the Godot console exe, for the import check after saving (later). |
+| `godot` | Path of the Godot console exe; `check.ps1 -Godot` imports the saved copies with it. |
 | `game_project` | Root folder of the game project the active profile works on. |
 | `profile` | Id of the active project profile, e.g. `st_operators`. |
 
@@ -139,6 +140,62 @@ game** (KIT-34) exists, move the `.blend` there yourself.
 
 > The Kittens panel's **Save model** box does the same with clicks: pick a folder, type a name, tick **I edited this
 > by hand** only for a protected model, and click **Save model**. The console steps above stay for scripts.
+
+## Check every model
+
+The check opens, saves and compares every model of the active profile – a quick test that a change to the add-on or
+to a model did not break it:
+
+```powershell
+.\check.ps1
+```
+
+It starts headless Blender, opens every `.glb` in the profile's model folders (through its `.blend` source when the
+profile names one), saves a copy into the system temp folder, opens the copy again and compares it with the original:
+size, vertices, triangles, materials, markers, bones and animations. With a source, the game's own `.glb` is compared
+with that source for size, markers and bones only – the game build may bake its mesh and materials on purpose. A clip
+with no source of its own is compared with its base model's source. The game project is only read – the copies go to
+the temp folder, which is deleted after the run.
+
+The check needs `game_project` and `profile` in the settings file; without them it cannot start.
+
+| Command | What it does |
+|---|---|
+| `.\check.ps1` | Checks every model of the profile in `modeler.local.json`. |
+| `.\check.ps1 -Godot` | Also imports the saved copies in a temporary Godot project, to prove that Godot can load them. |
+| `.\check.ps1 -Filter pistol_45` | Checks only the models whose id contains the text (case-insensitive). |
+| `.\check.ps1 -Settings C:\path\to\other-settings.json` | Reads another settings file – for a second game project. A named file must exist. |
+
+Blender comes from `-Blender`, else `KITTENS_BLENDER`, else `blender` in the settings file, else the same search as
+`install.ps1`. `-Godot` takes the Godot console from `godot` in the settings file.
+
+The run writes two files into `reports\`, which is git-ignored:
+
+- `reports\check-<date>.md` – the readable report: totals, then one line per difference, with the reason for a known
+  one. The date is UTC.
+- `reports\check-results.json` – the same results for scripts.
+
+The exit code says what happened:
+
+- `0` – every model matches, or only known exceptions remain;
+- `1` – a model differs, or Blender or the settings cannot be used, or a settings file named with `-Settings` does
+  not exist;
+- `2` – the check cannot start: no profile, no game project, no model matching the filter, or a broken exceptions
+  list.
+
+### Known exceptions
+
+A difference that is understood and accepted goes into `check/exceptions.txt`, one line per exception, three fields
+separated by `|`:
+
+```text
+model | check | reason
+```
+
+The model and the check must match the report row exactly; the reason is required – an entry without a reason stops
+the check. Blank lines and lines starting with `#` are skipped. A listed difference still appears in the report, ends
+with `known: <reason>` and does not fail the run. The file ships one entry: `shooter/people/person_test` has neither
+a `.blend` nor a base model, so the check cannot compare it with anything.
 
 ## Add a tool
 
