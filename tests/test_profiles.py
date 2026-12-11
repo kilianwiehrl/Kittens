@@ -145,5 +145,28 @@ def test_st_operators_profile_ships_and_follows_the_contract():
         assert "<" not in pattern and ">" not in pattern, f"use {{ }} placeholders, not < >: {pattern}"
 
 
+def test_example_profile_ships_and_fits_the_sample_game():
+    """KIT-65: new users, tests and CI use the example profile and the sample game, never a real game."""
+    assert "example" in profiles.list_ids(), f"shipped profiles: {profiles.list_ids()}"
+    profile = profiles.load("example")
+    assert profile.name == "Example Game"
+    assert profile.model_folders == ["game/*/models/*"]
+    assert profile.source_rules == [{"kinds": [], "folder": "sources/{name}.blend"}]
+    assert profile.base_rules == [{"kinds": ["monsters"], "suffixes": ["_walk"]}]
+    assert (profile.units, profile.up_axis, profile.forward_axis) == ("METERS", "+Y", "+X")
+    assert profile.markers == {"muzzle": "Muzzle", "grip": "Grip"}
+    assert profile.protected_list == "hand_edited.txt"
+    assert profile.hooks == {}
+    text = (profile.root / profiles.PROFILE_FILE).read_text(encoding="utf-8")
+    assert json.loads(text)["format"] == 1
+    for name in ("St. Operators", "st_operators", "pistol_45", "giant_scorpion", "inugami"):
+        assert name not in text, f"the example profile must not name St. Operators: {name}"
+
+    game = helpers.REPO_ROOT / "samples" / "example_game"
+    kinds = {path.parent.name for path in game.glob("game/*/models/*/*.glb")}
+    assert {"buildings", "monsters", "people", "weapons"} <= kinds, kinds
+    assert (game / profile.protected_list).is_file(), profile.protected_list
+
+
 if __name__ == "__main__":
     helpers.run(globals())

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "Example Game",
+  "model_folders": [
+    "game/*/models/*"
+  ],
+  "source_rules": [
+    {
+      "kinds": [],
+      "folder": "sources/{name}.blend"
+    }
+  ],
+  "base_rules": [
+    {
+      "kinds": ["monsters"],
+      "suffixes": ["_walk"]
+    }
+  ],
+  "units": "METERS",
+  "up_axis": "+Y",
+  "forward_axis": "+X",
+  "markers": {
+    "muzzle": "Muzzle",
+    "grip": "Grip"
+  },
+  "protected_list": "hand_edited.txt",
+  "hooks": {}
+}

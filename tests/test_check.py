@@ -547,5 +547,29 @@ def test_godot_rows_are_folded_into_the_run():
     assert run.exit_code == 1
 
 
+SAMPLE_GAME = helpers.REPO_ROOT / "samples" / "example_game"
+
+
+def test_the_shipped_sample_game_passes_the_check():
+    """KIT-65: the example profile and the sample game pass the check without a real game project."""
+    profile = profiles_module.load("example")
+    local = settings_module.Settings(game_project=str(SAMPLE_GAME))
+    before = _snapshot(SAMPLE_GAME)
+    run = _run("sample_game", SAMPLE_GAME, profile, local)
+
+    assert set(run.models) == {
+        "example/buildings/watchtower",
+        "example/monsters/slime",
+        "example/monsters/slime_walk",
+        "example/people/worker",
+        "example/weapons/training_pistol",
+    }, run.models
+    assert not run.failures, _failure_text(run)
+    assert run.exit_code == 0
+    clip_checks = {row.check for row in run.results if row.model == "example/monsters/slime_walk"}
+    assert {"base.bones", "base.animation bones"} <= clip_checks, clip_checks
+    assert _snapshot(SAMPLE_GAME) == before, "the check must not write into the sample game"
+
+
 if __name__ == "__main__":
     helpers.run(globals())
