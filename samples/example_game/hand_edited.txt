@@ -1,0 +1,2 @@
+# Models that are edited by hand and must not be overwritten without the checkbox.
+training_pistol

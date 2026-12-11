@@ -132,6 +132,42 @@ def test_private_check_reads_a_bom_settings_file():
     assert "c:/path/to/game" in values, values
 
 
+def test_private_check_unpacks_binary_files():
+    """KIT-65 review: a compressed .blend kept a user's home folder that the plain byte scan could not see."""
+    import zstandard  # Blender's Python has it; plain Python may not
+
+    # Another user's home folder, built from parts so this file holds no path itself.
+    home = "/".join(["C:", "Users", "someone", "Documents"])
+    root = helpers.temp_dir() / "binary_private"
+    root.mkdir(parents=True, exist_ok=True)
+    payload = b"BLENDER-v405" + b"\0" * 8 + home.encode("ascii") + b"\0" + bytes(range(1, 3)) * 64
+    (root / "packed.blend").write_bytes(zstandard.ZstdCompressor().compress(payload))
+    (root / "plain.glb").write_bytes(b"glTF\0\0\0" + b"made by Testy Person\0")
+    (root / "clean.blend").write_bytes(zstandard.ZstdCompressor().compress(b"BLENDER-v405\0clean data\0"))
+
+    skipped = []
+    findings = check_private._scan(
+        root, ["packed.blend", "plain.glb", "clean.blend"], "Testy Person", "", skipped
+    )
+    by_file = {}
+    for name, _line, reason in findings:
+        by_file.setdefault(name, set()).add(reason)
+    assert by_file.get("packed.blend") == {"local path in a binary file"}, findings
+    assert by_file.get("plain.glb") == {"user name in a binary file"}, findings
+    assert "clean.blend" not in by_file and skipped == [], (findings, skipped)
+
+
+def test_private_check_reads_every_tracked_binary_in_blender():
+    """Inside Blender every tracked compressed file is unpacked, so none is left unchecked."""
+    tracked = check_private._tracked_files(helpers.REPO_ROOT)
+    assert tracked is not None
+    for relative in tracked:
+        data = (helpers.REPO_ROOT / relative).read_bytes()
+        if data.startswith(check_private.ZSTD_MAGIC):
+            assert check_private.binary_strings(data) is not None, relative
+    assert check_private.main(["--root", str(helpers.REPO_ROOT)]) == 0
+
+
 def test_profile_loads_through_a_bom():
     profiles = importlib.import_module("kittens.core.profiles")
     base = helpers.temp_dir() / "bom_profiles"

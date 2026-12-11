@@ -310,15 +310,15 @@ def _restore_settings(old):
 
 
 def test_the_open_browser_starts_in_the_game_model_folder():
-    root, _model = _game("browser_folder")
-    old = _point_settings_at("browser_folder_settings.json", game_project=str(root), profile="st_operators")
+    root = helpers.temp_dir() / "browser_folder"
+    (root / "game/example/models/weapons").mkdir(parents=True)
+    old = _point_settings_at("browser_folder_settings.json", game_project=str(root), profile="example")
     try:
-        models = root / "game/modules"
-        assert open_model_module.start_folder() == str(models) + os.sep, open_model_module.start_folder()
+        assert open_model_module.start_folder() == str(root / "game") + os.sep, open_model_module.start_folder()
         # The game project itself is the fallback when the profile's model folders do not exist there.
         bare = helpers.temp_dir() / "browser_folder_bare_game"
         bare.mkdir()
-        bare_settings = settings_module.Settings(game_project=str(bare), profile="st_operators")
+        bare_settings = settings_module.Settings(game_project=str(bare), profile="example")
         assert open_model_module.start_folder(bare_settings) == str(bare) + os.sep
         # No profile, no game project or a broken profile keeps Blender's last folder instead of failing.
         assert open_model_module.start_folder(settings_module.Settings(game_project=str(root))) == ""
@@ -330,8 +330,12 @@ def test_the_open_browser_starts_in_the_game_model_folder():
 
 
 def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
-    root, model = _game("browser_invoke")
-    old = _point_settings_at("browser_invoke_settings.json", game_project=str(root), profile="st_operators")
+    root = helpers.temp_dir() / "browser_invoke"
+    model_folder = root / "game/example/models/weapons"
+    model_folder.mkdir(parents=True)
+    model = model_folder / "training_pistol.glb"
+    shutil.copyfile(CUBE_GLB, model)
+    old = _point_settings_at("browser_invoke_settings.json", game_project=str(root), profile="example")
     try:
         # A Blender operator cannot be instantiated outside bpy.ops, so invoke runs on a stand-in that only has to
         # carry the filepath; it is the same invoke the panel button and F3 call.
@@ -342,7 +346,7 @@ def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
         result = open_model_module.KITTENS_OT_open_model.invoke(operator, context, types.SimpleNamespace())
         assert result == {"RUNNING_MODAL"}, result
         assert window_manager.calls == [operator], "the browser must be asked for, not a model opened"
-        assert Path(operator.filepath) == root / "game/modules", operator.filepath
+        assert Path(operator.filepath) == root / "game", operator.filepath
 
         # A path the operator already carries stays, so Blender opens its folder with that file selected.
         operator.filepath = str(model)

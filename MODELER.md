@@ -45,6 +45,9 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 - **No personal data or machine paths in tracked files.** User name, local paths (Blender, the game folder), accounts
   and preferences go into git-ignored files: `modeler.local.json` (settings the add-on reads) and `CLAUDE.local.md`
   (notes for agents). Tracked files only show examples (`modeler.local.example.json`).
+  This includes binaries: a `.blend` saved with its window layout keeps the file browser's folder, so tracked
+  `.blend` files are written data-only (`bpy.data.libraries.write`), and `tests/check_private.py` unpacks them and
+  checks their text (KIT-65 review, 2026-12-11).
 - **No secrets** (API keys, tokens – e.g. of AI model services) anywhere in the repository.
 - **No game assets or paid/AI-generated models from the game** in this repository. Tests run against the game project
   named in `modeler.local.json`; the public repo only ships small self-made or CC0 sample models (with their licence

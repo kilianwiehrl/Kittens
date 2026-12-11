@@ -97,6 +97,18 @@ With no settings file at all the add-on still opens models in metres and +Y up, 
 the protected-list check. `install.ps1` finds Blender by itself when the file has no `"blender"`; `tests\run.ps1`
 stops with an error instead, so a test run always uses the Blender you named.
 
+## Try it without a game
+
+This repository ships a tiny sample game in `samples/example_game` and the built-in `example` profile, so you can try
+Kittens without your own project:
+
+1. In `modeler.local.json`, set `"game_project"` to the **full path** of this repository's `samples/example_game` folder
+   and `"profile"` to `"example"`.
+2. In Blender's Kittens sidebar, click **Refresh library** in the **Library** box.
+
+The browser then shows the sample models – a building, a person, a weapon and a monster – plus the monster's walk
+clip, which shows its base model. Use your own `game_project` and `profile` again to work on your game.
+
 ## Open a model
 
 1. In Blender's 3D viewport, open the sidebar (press **N**) and click the **Kittens** tab.
