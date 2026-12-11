@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""KIT-30: the Library tool's "Refresh library" button builds the catalog and makes the missing pictures."""
+
+import contextlib
+import importlib
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import bpy
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import helpers  # noqa: E402
+
+library = importlib.import_module("kittens.core.library")
+previews = importlib.import_module("kittens.core.previews")
+profiles_module = importlib.import_module("kittens.core.profiles")
+registry = importlib.import_module("kittens.core.registry")
+settings_module = importlib.import_module("kittens.core.settings")
+tool = importlib.import_module("kittens.tools.library")
+
+DATA = Path(__file__).resolve().parent / "data"
+CUBE_GLB = DATA / "cube.glb"  # self-made box, shared with the other tests
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MODELS = "game/modules/shooter/models/weapons"
+
+
+def _game(name, models=("pistol_test",)):
+    """Make a throw-away game tree that looks like the game's layout and return its root."""
+    root = helpers.temp_dir() / name
+    folder = root / MODELS
+    folder.mkdir(parents=True, exist_ok=True)
+    for model in models:
+        shutil.copyfile(CUBE_GLB, folder / f"{model}.glb")
+    return root
+
+
+def _folders(name):
+    """A catalog and a picture folder for one test, beside the game tree (a cache inside it is refused)."""
+    base = helpers.temp_dir() / f"{name}_out"
+    return base / "catalog", base / "pictures"
+
+
+def _settings(root):
+    """This machine's settings, pointed at the throw-away game and the shipped profile."""
+    return settings_module.Settings(game_project=str(root), profile="st_operators")
+
+
+def _settings_file(root):
+    path = helpers.temp_dir() / f"{root.name}-settings.json"
+    path.write_text(json.dumps({"game_project": str(root), "profile": "st_operators"}), encoding="utf-8")
+    return path
+
+
+@contextlib.contextmanager
+def _environment(path):
+    """Point Kittens' settings lookup at ``path`` and put the old value back afterwards."""
+    previous = os.environ.get(settings_module.ENV_VAR)
+    os.environ[settings_module.ENV_VAR] = str(path)
+    try:
+        yield path
+    finally:
+        if previous is None:
+            os.environ.pop(settings_module.ENV_VAR, None)
+        else:
+            os.environ[settings_module.ENV_VAR] = previous
+
+
+class _Layout:
+    """Records what the panel draws, without a Blender interface."""
+
+    def __init__(self, record):
+        self.record = record
+        self.scale_y = 1.0
+
+    def box(self):
+        return _Layout(self.record)
+
+    def column(self, align=False):
+        return _Layout(self.record)
+
+    def label(self, text="", **options):
+        self.record.append(("label", text))
+
+    def operator(self, idname, text="", **options):
+        self.record.append(("operator", idname, text))
+        return None
+
+
+def test_the_button_is_shipped_in_the_library_section():
+    found, problems = registry.discover()
+    assert problems == [], problems
+    by_name = {item.name: item for item in found}
+    assert tool.NAME in by_name, sorted(by_name)
+    item = by_name[tool.NAME]
+    assert item.section == "Library", item.section
+    assert item.module == "library", item.module
+    assert item.operator.bl_idname == "kittens.refresh_library", item.operator.bl_idname
+    assert item.how_to.strip(), "the button needs a how-to text"
+
+
+def test_the_panel_shows_a_library_box_with_the_button():
+    panel = importlib.import_module("kittens.ui.panel")
+    found, problems = registry.discover()
+    assert problems == [], problems
+    sections = {}
+    for item in found:
+        sections.setdefault(item.section, []).append(item)
+
+    record = []
+    panel.draw_sections(_Layout(record), sections)
+    buttons = [item for item in record if item[0] == "operator"]
+    assert ("operator", "kittens.refresh_library", "Refresh library") in buttons, buttons
+    labels = [item[1] for item in record if item[0] == "label"]
+    assert "Library" in labels, labels
+
+
+def test_refresh_builds_the_catalog_and_makes_the_pictures():
+    root = _game("refresh", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("refresh")
+
+    result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    names = sorted(entry.name for entry in result.models)
+    assert names == ["crate_test", "pistol_test"], names
+    assert len(result.pictures) == 2, result.pictures
+    for picture in result.pictures:
+        assert picture.ok, picture.error
+        assert picture.rendered, "the first refresh must make the pictures"
+        assert picture.image_path.is_file(), picture.image_path
+    assert result.new == 2 and result.rendered == 2, result
+    assert result.summary == "2 models, 2 new", result.summary
+    assert (catalog / library.CATALOG_FILE).is_file(), catalog
+
+
+def test_a_new_glb_shows_after_a_refresh():
+    root = _game("new_glb", ("pistol_test",))
+    catalog, cache = _folders("new_glb")
+    first = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert [entry.name for entry in first.models] == ["pistol_test"], [entry.name for entry in first.models]
+    assert first.summary == "1 model, 1 new", first.summary
+
+    shutil.copyfile(CUBE_GLB, root / MODELS / "extra_test.glb")
+    second = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    names = [entry.name for entry in second.models]
+    assert "extra_test" in names, names
+    assert second.summary == "2 models, 1 new", second.summary
+    made = {picture.model_path.stem: picture.rendered for picture in second.pictures}
+    assert made == {"extra_test": True, "pistol_test": False}, made
+
+
+def test_the_second_refresh_reuses_the_pictures():
+    root = _game("again", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("again")
+    first = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    stamps = {picture.image_path: picture.image_path.stat().st_mtime_ns for picture in first.pictures}
+
+    second = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert second.rendered == 0, "a cached picture must not be made again"
+    for picture in second.pictures:
+        assert picture.ok, picture.error
+        assert picture.image_path.stat().st_mtime_ns == stamps[picture.image_path], "the picture was written again"
+    assert second.summary == "2 models, 0 new", second.summary
+
+
+def test_the_button_refreshes_the_library_in_blender():
+    root = _game("button", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("button")
+    kittens = helpers.kittens()
+    with _environment(_settings_file(root)):
+        kittens.register()
+        try:
+            result = bpy.ops.kittens.refresh_library(catalog_dir=str(catalog), cache_dir=str(cache))
+        finally:
+            kittens.unregister()
+    assert result == {"FINISHED"}, result
+    assert len(list(cache.glob("*.png"))) == 2, list(cache.iterdir())
+    assert (cache / tool.STATE_FILE).is_file(), list(cache.iterdir())
+    assert (catalog / library.CATALOG_FILE).is_file(), catalog
+
+
+def test_a_model_without_a_picture_is_in_the_summary():
+    root = _game("broken", ("pistol_test", "crate_test"))
+    (root / MODELS / "broken.glb").write_bytes(b"not a model")
+    catalog, cache = _folders("broken")
+
+    result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert result.summary == "3 models, 3 new; 1 model without a picture", result.summary
+    assert len(result.failed) == 1, result.failed
+    assert "broken.glb" in result.failed[0].error, result.failed[0].error
+    assert result.rendered == 2, result.rendered
+
+
+def test_without_a_game_project_nothing_is_made():
+    catalog, cache = _folders("no_game")
+    profile = profiles_module.load("st_operators")
+    try:
+        tool.refresh(settings=settings_module.Settings(), profile=profile, catalog_dir=catalog, cache_dir=cache)
+    except library.LibraryError as error:
+        assert "No game project" in str(error), error
+    else:
+        raise AssertionError("no LibraryError")
+    assert not cache.exists() and not catalog.exists(), (cache, catalog)
+
+
+def test_a_broken_memory_makes_every_model_new():
+    root = _game("memory", ("pistol_test",))
+    catalog, cache = _folders("memory")
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / tool.STATE_FILE).write_text("{ not json", encoding="utf-8")
+
+    result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert result.new == 1, result.new
+    remembered = json.loads((cache / tool.STATE_FILE).read_text(encoding="utf-8"))
+    assert remembered[tool.STATE_KEY], remembered
+
+
+def test_progress_counts_the_models_one_by_one():
+    root = _game("progress", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("progress")
+    job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+
+    job.start()
+    assert (job.total, job.done, job.remaining) == (2, 0, 2), (job.total, job.done, job.remaining)
+    assert job.step() is True, "one picture is done and one model still waits"
+    assert (job.done, job.remaining) == (1, 1), (job.done, job.remaining)
+    assert job.step() is False, "the last model finishes the job"
+    assert (job.done, job.remaining) == (2, 0), (job.done, job.remaining)
+    assert job.finish().summary == "2 models, 2 new", job.result.summary
+
+
+def test_a_stopped_refresh_keeps_the_models_new():
+    root = _game("stopped", ("pistol_test",))
+    catalog, cache = _folders("stopped")
+    job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    job.start()
+    job.step()
+    assert not (cache / tool.STATE_FILE).exists(), "a stopped refresh must not remember the catalog"
+
+    again = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert again.summary == "1 model, 1 new", again.summary
+    assert again.rendered == 0, "the picture of the stopped try is used again"
+
+
+def test_the_memory_lives_next_to_the_pictures_outside_the_repository():
+    job = tool.RefreshJob()
+    assert job.state_dir == previews.default_cache_dir(), job.state_dir
+    assert not job.state_dir.is_relative_to(REPO_ROOT), job.state_dir
+
+
+def test_the_summary_names_the_numbers():
+    assert tool.summarize(tool.Refresh()) == "0 models, 0 new"
+    assert tool.summarize(tool.Refresh(models=[1], new=1)) == "1 model, 1 new"
+
+
+if __name__ == "__main__":
+    helpers.run(globals())
