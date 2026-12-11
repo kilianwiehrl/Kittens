@@ -144,7 +144,7 @@ game** (KIT-34) exists, move the `.blend` there yourself.
 ## Check every model
 
 The check opens, saves and compares every model of the active profile – a quick test that a change to the add-on or
-to the game's models did not break them:
+to a model did not break it:
 
 ```powershell
 .\check.ps1
@@ -153,16 +153,18 @@ to the game's models did not break them:
 It starts headless Blender, opens every `.glb` in the profile's model folders (through its `.blend` source when the
 profile names one), saves a copy into the system temp folder, opens the copy again and compares it with the original:
 size, vertices, triangles, materials, markers, bones and animations. With a source, the game's own `.glb` is compared
-with that source too; a clip with no source of its own is compared with its base model's source. The game project is
-only read – the copies go to the temp folder, which is deleted after the run.
+with that source for size, markers and bones only – the game build may bake its mesh and materials on purpose. A clip
+with no source of its own is compared with its base model's source. The game project is only read – the copies go to
+the temp folder, which is deleted after the run.
+
+The check needs `game_project` and `profile` in the settings file; without them it cannot start.
 
 | Command | What it does |
 |---|---|
 | `.\check.ps1` | Checks every model of the profile in `modeler.local.json`. |
 | `.\check.ps1 -Godot` | Also imports the saved copies in a temporary Godot project, to prove that Godot can load them. |
-| `.\check.ps1 -Filter pistol_45` | Checks only the models whose id contains the text (not case-sensitive). |
+| `.\check.ps1 -Filter pistol_45` | Checks only the models whose id contains the text (case-insensitive). |
 | `.\check.ps1 -Settings C:\path\to\other-settings.json` | Reads another settings file – for a second game project. A named file must exist. |
-| `.\check.ps1 -Blender C:\path\to\blender.exe` | Uses that Blender. |
 
 Blender comes from `-Blender`, else `KITTENS_BLENDER`, else `blender` in the settings file, else the same search as
 `install.ps1`. `-Godot` takes the Godot console from `godot` in the settings file.
@@ -192,9 +194,8 @@ model | check | reason
 
 The model and the check must match the report row exactly; the reason is required – an entry without a reason stops
 the check. Blank lines and lines starting with `#` are skipped. A listed difference still appears in the report, ends
-with `known: <reason>` and does not fail the run. The file starts with the one entry the St. Operators models need
-now: `shooter/people/person_test` has neither a `.blend` nor a base model, so the check cannot compare it with
-anything.
+with `known: <reason>` and does not fail the run. The file ships one entry: `shooter/people/person_test` has neither
+a `.blend` nor a base model, so the check cannot compare it with anything.
 
 ## Add a tool
 
