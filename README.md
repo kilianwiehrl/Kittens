@@ -197,6 +197,11 @@ the check. Blank lines and lines starting with `#` are skipped. A listed differe
 with `known: <reason>` and does not fail the run. The file ships one entry: `shooter/people/person_test` has neither
 a `.blend` nor a base model, so the check cannot compare it with anything.
 
+An entry that matched no difference in a full run is listed under "Unused exceptions" in the report and printed as
+a warning, with its line number: remove it once its problem is fixed, or it would hide that problem if it came
+back. The warning does not change the exit code. A run with `-Filter` does not judge the list, and a run without
+`-Godot` skips the Godot entries (`godot`, `godot.import`).
+
 ## Add a tool
 
 A tool is one Python file in `kittens/tools/`. It defines a Blender operator and a `TOOL` dict that tells the panel

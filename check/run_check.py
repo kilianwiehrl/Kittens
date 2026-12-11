@@ -19,8 +19,10 @@
 
 The result list (``model, check, expected, found, passed``) is written as JSON and as a readable Markdown report
 (``reports/check-<date>.md``) with the totals and one line per failure. Failures listed in
-``check/exceptions.txt`` are known: they stay in the report but do not make the run fail. A difference makes
-Blender exit 1; a setup problem (no settings, profile, game project, models or a broken exceptions file) exits 2.
+``check/exceptions.txt`` are known: they stay in the report but do not make the run fail. A full run also prints
+and lists every exception that matched no failure (a warning: the exit code does not change); a filtered run
+says that the list was not checked. A difference makes Blender exit 1; a setup problem (no settings, profile,
+game project, models or a broken exceptions file) exits 2.
 ``--godot`` calls ``check/godot_import.py`` after the model checks (KIT-21).
 
 Run it through ``check.ps1``; it is not a Blender add-on operator and needs no registered tool.
@@ -31,6 +33,8 @@ JSON shape::
       "profile": {"id": "...", "name": "..."},
       "game_project": "...",
       "filter": "",
+      "unused_exceptions": [{"model": "...", "check": "...", "reason": "...", "line": 12}],
+      "unused_exceptions_checked": true,
       "generated_at": "...",
       "models": [{"model": "...", "path": "...", "passed": true, "checks": 17, "failures": 0, "known": 0}],
       "results": [{"model": "...", "check": "...", "expected": "...", "found": "...", "passed": true,
@@ -47,6 +51,7 @@ import argparse
 import json
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -199,6 +204,18 @@ def run_check(
             log(f"== {title}")
             _print_rows(rows, log)
 
+    # An entry that matched no failure is stale and could hide the same problem if it came back. Only a full run
+    # can judge that: a filtered run did not check most entries, and a run without --godot did not run the Godot
+    # checks, so their entries are left out. This is a warning, so the exit code stays.
+    unused = [] if filter else report.unused_exceptions(exceptions, results, godot)
+    if unused:
+        source = Path(exceptions_path) if exceptions_path is not None else report.DEFAULT_EXCEPTIONS
+        log("")
+        log(f"== Warning: {len(unused)} unused exception(s) in {source}")
+        log("   No failure matched them; the exit code does not change.")
+        for entry in unused:
+            log(f"  line {entry.line}: {entry.model} | {entry.check}: {entry.reason}")
+
     passed_models = sum(1 for run in model_runs if run.passed)
     log("")
     log(
@@ -208,7 +225,19 @@ def run_check(
 
     generated_at = datetime.now(timezone.utc)
     result_path = Path(results_path) if results_path is not None else temp / "check-results.json"
-    _write_results(result_path, profile, game, filter, godot, model_runs, results, known, generated_at)
+    _write_results(
+        result_path,
+        profile,
+        game,
+        filter,
+        godot,
+        model_runs,
+        results,
+        known,
+        unused,
+        generated_at,
+        exceptions_checked=not filter,
+    )
     report_file = result_path.parent / report.report_name(generated_at)
     try:
         report.write_report(
@@ -219,6 +248,8 @@ def run_check(
             known,
             generated_at,
             filter_text=filter,
+            exception_entries=exceptions,
+            godot=godot,
         )
     except OSError as error:
         raise CheckError(f"The report could not be written: {error}") from error
@@ -405,7 +436,10 @@ def _write_results(
     model_runs: list[ModelRun],
     results: list[compare.CheckResult],
     known: dict[tuple[str, str], str],
+    unused: Sequence[report.KnownException],
     generated_at: datetime,
+    *,
+    exceptions_checked: bool,
 ) -> None:
     failures = [result for result in results if not result.passed]
     known_count = sum(1 for result in failures if (result.model, result.check) in known)
@@ -416,6 +450,8 @@ def _write_results(
         "profile": {"id": profile.id, "name": profile.name},
         "game_project": str(game),
         "filter": filter_text,
+        "unused_exceptions": [asdict(entry) for entry in unused],
+        "unused_exceptions_checked": exceptions_checked,
         "generated_at": generated_at.isoformat(timespec="seconds"),
         "models": [asdict(run) for run in model_runs],
         "results": [
