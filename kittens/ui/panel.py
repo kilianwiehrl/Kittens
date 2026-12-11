@@ -18,6 +18,7 @@ import bpy
 
 from ..core import open_model, registry
 from ..core.save_model import ProtectedModelError, SaveError, save_model
+from .browser_open import draw_open_selected_box
 from .workspace import OPEN_WORKSPACE_ID, PANEL_CATEGORY
 
 BUTTON_HEIGHT = 1.6
@@ -265,6 +266,7 @@ class KITTENS_PT_main(bpy.types.Panel):
         layout = self.layout
         draw_workspace_button(layout)
         draw_open_box(layout)
+        draw_open_selected_box(layout, context)
         draw_save_box(layout, context)
         sections = registry.sections()
         if not sections:
