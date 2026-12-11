@@ -374,6 +374,57 @@ def test_a_filtered_report_says_unused_exceptions_were_not_checked():
     assert "person_test" not in text, text
 
 
+def test_godot_exceptions_are_only_judged_when_godot_ran():
+    """KIT-61 review: without -Godot the Godot checks never ran, so their entries cannot be unused."""
+    entries = [
+        report.KnownException("*", "godot", "no Godot on the build machine", 2),
+        report.KnownException("a", "godot.import", "Godot warns about the baked mesh", 4),
+        report.KnownException("b", "game.bones", "fixed in the game build", 6),
+    ]
+    assert report.is_godot_check("godot") and report.is_godot_check("godot.import")
+    assert not report.is_godot_check("godotish") and not report.is_godot_check("game.bones")
+
+    without = report.unused_exceptions(entries, [], godot=False)
+    assert [entry.line for entry in without] == [6], without
+    with_godot = report.unused_exceptions(entries, [], godot=True)
+    assert [entry.line for entry in with_godot] == [2, 4, 6], with_godot
+
+    path = helpers.temp_dir() / "check-no-godot.md"
+    report.write_report(path, "Test Game", ["a", "b"], [], {}, GENERATED, exception_entries=entries, godot=False)
+    text = path.read_text(encoding="utf-8")
+    assert "- Godot exceptions: not checked (run without -Godot)" in text, text
+    unused = _section(text, "## Unused exceptions")
+    assert "line 6" in unused and "line 2" not in unused and "line 4" not in unused, unused
+
+    path = helpers.temp_dir() / "check-godot.md"
+    report.write_report(path, "Test Game", ["a", "b"], [], {}, GENERATED, exception_entries=entries, godot=True)
+    text = path.read_text(encoding="utf-8")
+    assert "Godot exceptions: not checked" not in text, text
+    unused = _section(text, "## Unused exceptions")
+    assert "line 2" in unused and "line 4" in unused and "line 6" in unused, unused
+
+
+def test_a_run_without_godot_does_not_warn_about_godot_exceptions():
+    root, profile, local = model_tests._game("report_no_godot")
+    exceptions = _write(
+        helpers.temp_dir() / "no_godot.txt",
+        "test/props/crate | godot.import | Godot warns about the crate\n"
+        "test/props/old | game.size | the old problem is fixed\n",
+    )
+    logged: list[str] = []
+    run, results_path = _run(
+        "report_no_godot", root, profile, local, exceptions_path=exceptions, log=_logger(logged)
+    )
+
+    assert run.exit_code == 0, run.failures
+    assert not any("godot.import" in line for line in logged), logged
+    assert any("line 2" in line and "test/props/old" in line for line in logged), logged
+    document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert [entry["line"] for entry in document["unused_exceptions"]] == [2], document["unused_exceptions"]
+    text = run.report_path.read_text(encoding="utf-8")
+    assert "- Godot exceptions: not checked (run without -Godot)" in text, text
+
+
 def test_an_unused_exception_is_a_warning_in_a_full_run():
     root, profile, local = model_tests._game("report_unused")
     exceptions = _write(

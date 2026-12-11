@@ -205,8 +205,9 @@ def run_check(
             _print_rows(rows, log)
 
     # An entry that matched no failure is stale and could hide the same problem if it came back. Only a full run
-    # can judge that: a filtered run did not check most entries. This is a warning, so the exit code stays.
-    unused = [] if filter else report.unused_exceptions(exceptions, results)
+    # can judge that: a filtered run did not check most entries, and a run without --godot did not run the Godot
+    # checks, so their entries are left out. This is a warning, so the exit code stays.
+    unused = [] if filter else report.unused_exceptions(exceptions, results, godot)
     if unused:
         source = Path(exceptions_path) if exceptions_path is not None else report.DEFAULT_EXCEPTIONS
         log("")
@@ -248,6 +249,7 @@ def run_check(
             generated_at,
             filter_text=filter,
             exception_entries=exceptions,
+            godot=godot,
         )
     except OSError as error:
         raise CheckError(f"The report could not be written: {error}") from error
