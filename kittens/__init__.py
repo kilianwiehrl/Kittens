@@ -11,10 +11,10 @@ import importlib
 import bpy
 
 from .core import open_model, profiles, registry, save_model, settings
-from .ui import panel, workspace
+from .ui import browser_open, panel, workspace
 
 # Order matters: the registry finds the tools before the panel draws their sections.
-MODULES = (settings, profiles, registry, open_model, save_model, workspace, panel)
+MODULES = (settings, profiles, registry, open_model, save_model, workspace, panel, browser_open)
 
 
 class KittensPreferences(bpy.types.AddonPreferences):
