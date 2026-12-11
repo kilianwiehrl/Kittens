@@ -448,6 +448,33 @@ def test_a_dropped_refresh_removes_its_timer():
         assert tool.busy() is False
 
 
+def _asset_paths(blend_path):
+    """The model paths of the assets in a written library ``.blend``, read back from the file."""
+    with bpy.data.libraries.load(str(blend_path), link=False) as (source, loaded):
+        loaded.objects = list(source.objects)
+    try:
+        return sorted(Path(obj.asset_data["kittens_model_path"]).name for obj in loaded.objects)
+    finally:
+        for obj in loaded.objects:
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def test_refresh_puts_every_model_into_the_asset_browser_library():
+    root = _game("assets", ("pistol_test", "crate_test"))
+    catalog, cache = _folders("assets")
+    job = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    library_dir = cache.parent / "asset-library"
+    assert job.asset_dir == library_dir, job.asset_dir
+    assert job.written.asset_count == 2 and not job.written.errors, job.written
+    assert _asset_paths(job.written.library_path) == ["crate_test.glb", "pistol_test.glb"]
+    assert (library_dir / library.CATALOG_FILE).is_file(), "the catalog must sit beside the assets"
+
+    shutil.copyfile(CUBE_GLB, _model_folder(root) / "rifle_test.glb")
+    again = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
+    assert _asset_paths(again.written.library_path) == ["crate_test.glb", "pistol_test.glb", "rifle_test.glb"]
+    assert again.summary == "3 models, 1 new", again.summary
+
+
 def test_a_stopped_refresh_keeps_the_models_new():
     root = _game("stopped", ("pistol_test",))
     catalog, cache = _folders("stopped")
