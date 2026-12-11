@@ -32,7 +32,8 @@ class KittensPreferences(bpy.types.AddonPreferences):
     game_hooks_game: bpy.props.StringProperty(
         name="Allowed game project",
         description=(
-            "The one game project whose own profile may run its Python hook scripts. Empty: no game's hooks run"
+            "The one game project whose own profile may run its Python hook scripts; naming another game withdraws "
+            "this one. Empty: no game's hooks run"
         ),
         subtype="DIR_PATH",
         default="",
@@ -44,7 +45,7 @@ class KittensPreferences(bpy.types.AddonPreferences):
         layout.separator()
         layout.label(text="Game profile hooks")
         layout.prop(self, "game_hooks_game")
-        layout.label(text="Empty: no game's hook scripts run.", icon="INFO")
+        layout.label(text="One game at a time. Empty: no game's hook scripts run.", icon="INFO")
 
 
 def register():

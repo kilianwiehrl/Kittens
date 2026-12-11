@@ -281,6 +281,20 @@ def test_the_panel_says_which_profile_is_used():
     shown = " ".join(record)
     assert "skipped" in shown and "preferences" in shown, record
 
+    # KIT-64 review: a broken game profile is shown as such, not taken for "no profile".
+    broken = helpers.temp_dir() / "panel_broken_game"
+    (broken / "kittens").mkdir(parents=True)
+    (broken / "kittens" / "profile.json").write_text("{ not json", encoding="utf-8")
+    record = []
+    panel.draw_profile_line(Layout(record), _settings(broken, "st_operators"))
+    shown = " ".join(record)
+    assert record[0] == "Profile: cannot be read", record
+    assert "profile.json" in shown and "Profile: none" not in shown, record
+
+    record = []
+    panel.draw_profile_line(Layout(record), _settings(None, ""))
+    assert record == ["Profile: none"], record
+
 
 def test_st_operators_profile_ships_and_follows_the_contract():
     assert "st_operators" in profiles.list_ids(), f"shipped profiles: {profiles.list_ids()}"

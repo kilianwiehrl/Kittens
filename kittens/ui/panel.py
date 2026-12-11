@@ -219,18 +219,26 @@ def draw_workspace_button(layout) -> None:
 
 
 def load_panel_profile(settings=None):
-    """The active profile for the panel, or None when there is none or it cannot be read (KIT-64)."""
+    """``(profile, problem)`` for the panel (KIT-64).
+
+    ``(None, "")`` when the settings name no profile and the game ships none; ``(None, message)`` when the settings
+    file or a profile cannot be read, so a typo in a game's ``kittens/profile.json`` is shown, not taken for "none".
+    """
     try:
         settings = settings if settings is not None else settings_module.load()
-        return profiles.load_active(settings)
-    except (settings_module.SettingsError, profiles.ProfileError):
-        return None
+        return profiles.load_active(settings, required=False), ""
+    except (settings_module.SettingsError, profiles.ProfileError) as error:
+        return None, str(error)
 
 
 def draw_profile_line(layout, settings=None) -> None:
     """Say which profile is used and where it came from: the game project or the built-in one."""
     column = layout.column(align=True)
-    profile = load_panel_profile(settings)
+    profile, problem = load_panel_profile(settings)
+    if problem:
+        column.label(text="Profile: cannot be read", icon="ERROR")
+        draw_how_to(column, problem)
+        return
     if profile is None:
         column.label(text="Profile: none", icon="INFO")
         return
