@@ -154,6 +154,29 @@ game** (KIT-34) exists, move the `.blend` there yourself.
 > The Kittens panel's **Save model** box does the same with clicks: pick a folder, type a name, tick **I edited this
 > by hand** only for a protected model, and click **Save model**. The console steps above stay for scripts.
 
+## Resize a model
+
+1. Open the model, and make sure you are in **Object Mode** (the menu at the top left of the 3D view; **Tab**
+   switches).
+2. In the Kittens sidebar, find the **Resize** box and click **Size**. A small window shows the model's width, height
+   and length in cm.
+3. Pick how:
+   - **All axes** – a percentage for the whole model (150 % is half as big again, 50 % half the size);
+   - **One axis** – X, Y or Z (each is named by what it changes, e.g. "X – length") and a percentage;
+   - **Set length** – the real length in metres, end to end; the model keeps its proportions.
+
+   The **After** line shows the new size before anything changes.
+4. Click **Resize**. **Ctrl+Z** undoes it.
+5. Save the model (see above).
+
+The model is scaled around the origin, where a gun's grip sits: the grip stays put and the markers (`Muzzle`, …) move
+with the model. The scale goes into the mesh, so the saved `.glb` has the new size. A rigged or animated model is
+scaled on all axes only.
+
+**Guns:** when the profile names where the game keeps a gun's length (`item_length`; St. Operators: the gun's
+`look.length` in `weapons.json`), the window shows the number there and the one to set. Tick **Also write it into the
+game data** to change it; without the tick the game's files are not touched.
+
 ## Check every model
 
 The check opens, saves and compares every model of the active profile – a quick test that a change to the add-on or
