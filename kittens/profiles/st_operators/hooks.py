@@ -10,7 +10,7 @@ scripts and their options are described in the game's ``tools/models/README.md``
 - ``fit_motion``: ``target`` is a piece name or a list (gear without ``gear_``, e.g. "rig_poncho"), or the gun's
   name when option ``stage`` brings a fit copy (KIT-33); option ``person``. With ``stage`` the game also gets the
   gun and the clips (option ``clips``, the motion the tool asks for: walking and reloading), so the pictures show
-  the person in those clips with the gun in the hands once the game script takes these arguments. Runs
+  the person in those clips with the gun in the hands. Runs
   ``fit_motion.py`` with ``--out`` set to the temp folder.
 - ``fit_apply``: ``target`` is a stage ``.blend``. Runs ``fit_apply.py`` on it, which writes into the game (gun or
   person sources, their ``.glb`` and icons, ``weapons.json``, ``hand_edited.txt``, ``gear_fit.json``) – so only
