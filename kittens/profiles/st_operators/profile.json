@@ -32,5 +32,9 @@
     "key": "look.length"
   },
   "protected_list": "tools/models/hand_edited.txt",
-  "hooks": {}
+  "hooks": {
+    "fit_stage": "hooks.py",
+    "fit_motion": "hooks.py",
+    "fit_apply": "hooks.py"
+  }
 }
