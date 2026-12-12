@@ -21,7 +21,8 @@ to call – lives in a **project profile**. Tools are plug-ins: one Python file 
 
 - **Blender 5.2** or newer (Kittens is a Blender extension). The installer's search takes only 5.2; name a
   newer Blender with `-Blender`, `KITTENS_BLENDER` or `"blender"`.
-- **Windows** with PowerShell for `install.ps1` and `tests\run.ps1`. The add-on itself is plain Blender Python.
+- **Windows** with PowerShell for `install.ps1`, `check.ps1` and `tests\run.ps1`. The add-on itself is plain Blender
+  Python.
 
 ## Install
 
@@ -84,16 +85,29 @@ Usually that is `modeler.local.json` in this folder. Its keys:
 | Key | What it is |
 |---|---|
 | `blender` | Path of `blender.exe` for `install.ps1` and `tests\run.ps1`; empty lets `install.ps1` search. |
-| `godot` | Path of the Godot console exe, for the import check after saving (later). |
+| `godot` | Path of the Godot console exe; `check.ps1 -Godot` imports the saved copies with it. |
 | `game_project` | Root folder of the game project the active profile works on. |
-| `profile` | Id of the active project profile, e.g. `st_operators`. |
+| `profile` | Id of the built-in project profile, e.g. `st_operators`; used when the game has no `kittens/profile.json`. |
 
 `game_project` and `profile` together make the profile features work: the `.blend` source lookup and the protected
-list. Empty values switch both off silently.
+list. A game project with its own `kittens/profile.json` needs only `game_project`; that profile wins. Empty values
+switch the features off silently.
 
 With no settings file at all the add-on still opens models in metres and +Y up, without a source, and saves without
 the protected-list check. `install.ps1` finds Blender by itself when the file has no `"blender"`; `tests\run.ps1`
 stops with an error instead, so a test run always uses the Blender you named.
+
+## Try it without a game
+
+This repository ships a tiny sample game in `samples/example_game` and the built-in `example` profile, so you can try
+Kittens without your own project:
+
+1. In `modeler.local.json`, set `"game_project"` to the **full path** of this repository's `samples/example_game` folder
+   and `"profile"` to `"example"`.
+2. In Blender's Kittens sidebar, click **Refresh library** in the **Library** box.
+
+The browser then shows the sample models – a building, a person, a weapon and a monster – plus the monster's walk
+clip, which shows its base model. Use your own `game_project` and `profile` again to work on your game.
 
 ## Open a model
 
@@ -101,8 +115,8 @@ stops with an error instead, so a test run always uses the Blender you named.
 2. Click **Open Kittens workspace** – one big 3D view with the Kittens sidebar (or **Window → Kittens workspace**).
 3. Click **Open model** in the **Open model** box, or press **F3**, type `Open model` and pick it.
 4. Blender's file browser opens. It lists only `.glb` and `.blend` model files, plus the folders to reach them, and
-   starts in your game project's model folder when the settings name a profile and a game project (St. Operators:
-   `game/modules`). Pick the model and click **Open model** in the browser.
+   starts in your game project's model folder when the settings name a game project and a profile (its own or a
+   built-in one; St. Operators: `game/modules`). Pick the model and click **Open model** in the browser.
 5. What happens: when the active profile knows an editable `.blend` source for that model, the source opens, because
    that is the file you change. Without a source the `.glb` is imported into a **new, unsaved file**, scaled to the
    profile's units – so **Ctrl+S** can never overwrite another model by accident. Cancelling the browser changes
@@ -139,6 +153,90 @@ game** (KIT-34) exists, move the `.blend` there yourself.
 
 > The Kittens panel's **Save model** box does the same with clicks: pick a folder, type a name, tick **I edited this
 > by hand** only for a protected model, and click **Save model**. The console steps above stay for scripts.
+
+## Resize a model
+
+1. Open the model, and make sure you are in **Object Mode** (the menu at the top left of the 3D view; **Tab**
+   switches).
+2. In the Kittens sidebar, find the **Resize** box and click **Size**. A small window shows the model's width, height
+   and length in cm.
+3. Pick how:
+   - **All axes** – a percentage for the whole model (150 % is half as big again, 50 % half the size);
+   - **One axis** – X, Y or Z (each is named by what it changes, e.g. "X – length") and a percentage;
+   - **Set length** – the real length in metres, end to end; the model keeps its proportions.
+
+   The **After** line shows the new size before anything changes.
+4. Click **Resize**. **Ctrl+Z** undoes it.
+5. Save the model (see above).
+
+The model is scaled around the origin, where a gun's grip sits: the grip stays put and the markers (`Muzzle`, …) move
+with the model. The scale goes into the mesh, so the saved `.glb` has the new size. A rigged or animated model is
+scaled on all axes only.
+
+**Guns:** when the profile names where the game keeps a gun's length (`item_length`; St. Operators: the gun's
+`look.length` in `weapons.json`), the window shows the number there and the one to set. Tick **Also write it into the
+game data** to change it; without the tick the game's files are not touched.
+
+## Check every model
+
+The check opens, saves and compares every model of the active profile – a quick test that a change to the add-on or
+to a model did not break it:
+
+```powershell
+.\check.ps1
+```
+
+It starts headless Blender, opens every `.glb` in the profile's model folders (through its `.blend` source when the
+profile names one), saves a copy into the system temp folder, opens the copy again and compares it with the original:
+size, vertices, triangles, materials, markers, bones and animations. With a source, the game's own `.glb` is compared
+with that source for size, markers and bones only – the game build may bake its mesh and materials on purpose. A clip
+with no source of its own is compared with its base model's source. The game project is only read – the copies go to
+the temp folder, which is deleted after the run.
+
+The check needs `game_project` and a profile: the game's own `kittens/profile.json` or `profile` for a built-in one.
+
+| Command | What it does |
+|---|---|
+| `.\check.ps1` | Checks every model of the profile in `modeler.local.json`. |
+| `.\check.ps1 -Godot` | Also imports the saved copies in a temporary Godot project, to prove that Godot can load them. |
+| `.\check.ps1 -Filter pistol_45` | Checks only the models whose id contains the text (case-insensitive). |
+| `.\check.ps1 -Settings C:\path\to\other-settings.json` | Reads another settings file – for a second game project. A named file must exist. |
+
+Blender comes from `-Blender`, else `KITTENS_BLENDER`, else `blender` in the settings file, else the same search as
+`install.ps1`. `-Godot` takes the Godot console from `godot` in the settings file.
+
+The run writes two files into `reports\`, which is git-ignored:
+
+- `reports\check-<date>.md` – the readable report: totals, then one line per difference, with the reason for a known
+  one. The date is UTC.
+- `reports\check-results.json` – the same results for scripts.
+
+The exit code says what happened:
+
+- `0` – every model matches, or only known exceptions remain;
+- `1` – a model differs, or Blender or the settings cannot be used, or a settings file named with `-Settings` does
+  not exist;
+- `2` – the check cannot start: no profile, no game project, no model matching the filter, or a broken exceptions
+  list.
+
+### Known exceptions
+
+A difference that is understood and accepted goes into `check/exceptions.txt`, one line per exception, three fields
+separated by `|`:
+
+```text
+model | check | reason
+```
+
+The model and the check must match the report row exactly; the reason is required – an entry without a reason stops
+the check. Blank lines and lines starting with `#` are skipped. A listed difference still appears in the report, ends
+with `known: <reason>` and does not fail the run. The file ships one entry: `shooter/people/person_test` has neither
+a `.blend` nor a base model, so the check cannot compare it with anything.
+
+An entry that matched no difference in a full run is listed under "Unused exceptions" in the report and printed as
+a warning, with its line number: remove it once its problem is fixed, or it would hide that problem if it came
+back. The warning does not change the exit code. A run with `-Filter` does not judge the list, and a run without
+`-Godot` skips the Godot entries (`godot`, `godot.import`).
 
 ## Add a tool
 
@@ -201,7 +299,8 @@ The functions another issue or a tool may call. Their **parameter names are the 
 settings.load(path)  # settings for one file
 settings.find_file(path)
 profiles.list_ids(profiles_dir)  # profile folder names
-profiles.load(profile_id, profiles_dir)  # one profile.json, checked
+profiles.load(profile_id, profiles_dir)  # one built-in profile.json, checked
+profiles.load_active(settings)  # the game's own profile first, else the built-in one
 registry.discover(tools_dir)  # (tools, problems) without registering
 registry.tools()  # the registered tools
 registry.sections()  # {section: [Tool]} for the panel
@@ -236,8 +335,9 @@ Just one file:
 Machine paths for the tests come from `modeler.local.json` or `-Blender` / `KITTENS_BLENDER`; unlike `install.ps1`
 the runner does not search, so a test run never picks a Blender you did not name.
 
-Project profiles live in `kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in
-[`MODELER.md`](MODELER.md). The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
+Project profiles live in the game project's own `kittens/profile.json` (it wins) or in
+`kittens/profiles/<id>/profile.json`; the keys and the St. Operators contract are in [`MODELER.md`](MODELER.md).
+The add-on's package id is `kittens`, the manifest `kittens/blender_manifest.toml`.
 
 ## Contributing
 

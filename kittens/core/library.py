@@ -112,13 +112,11 @@ def write_catalog(models: list[ModelEntry], catalog_dir) -> Path:
 
 
 def _active_profile(settings):
-    profile_id = getattr(settings, "profile", "")
-    if not profile_id:
-        raise LibraryError("No profile set: add \"profile\" to the settings file.")
+    """The active profile: the game project's own first, else the built-in one named in the settings."""
     try:
-        return profiles_module.load(profile_id)
+        return profiles_module.load_active(settings)
     except profiles_module.ProfileError as error:
-        raise LibraryError(f"Cannot load profile '{profile_id}': {error}") from error
+        raise LibraryError(str(error)) from error
 
 
 def register():

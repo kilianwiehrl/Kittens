@@ -3,8 +3,12 @@
 
 ``run_check.py`` calls :func:`write_report` after every model has been checked. The report is Markdown with the
 run's totals and one line per failure; failures listed in ``check/exceptions.txt`` are marked "known" and do not
-fail the run. :func:`load_exceptions` reads that list and raises :class:`ReportError` for an entry without a reason,
-so a malformed list stops the check instead of silently ignoring a known problem.
+fail the run. A full run also lists every exception that matched no failure under "Unused exceptions", with its
+line number, because an entry that outlives its problem would hide that problem if it came back; a filtered run
+says in one line that this list was not checked, and a run without ``-Godot`` leaves out the Godot entries
+(``godot``, ``godot.*``) because their checks did not run. :func:`load_exceptions` reads that list and raises
+:class:`ReportError` for an entry without a reason, so a malformed list stops the check instead of silently
+ignoring a known problem.
 
 The exceptions file has one entry per line, three fields separated by ``|``::
 
@@ -28,6 +32,7 @@ if TYPE_CHECKING:  # runs in Blender; importing compare would drag in bpy for a 
 DEFAULT_EXCEPTIONS = Path(__file__).with_name("exceptions.txt")
 _FIELDS = 3
 _SEPARATOR = "|"
+GODOT_CHECK = "godot"  # godot_import.py's setup check; its per-copy check is "godot.import"
 
 
 class ReportError(Exception):
@@ -77,6 +82,28 @@ def known_reasons(entries: Sequence[KnownException]) -> dict[tuple[str, str], st
     return {(entry.model, entry.check): entry.reason for entry in entries}
 
 
+def is_godot_check(check: str) -> bool:
+    """True for the Godot step's checks (``godot`` and ``godot.*``), which only a ``-Godot`` run produces."""
+    return check == GODOT_CHECK or check.startswith(GODOT_CHECK + ".")
+
+
+def unused_exceptions(
+    entries: Sequence[KnownException], results: Sequence["CheckResult"], godot: bool = True
+) -> list[KnownException]:
+    """The entries whose ``(model, check)`` matches no failing row, in file order.
+
+    A filtered run checks only some models, so its caller does not call this: it reports that the list was not
+    checked instead of calling every entry unused. Likewise a run without ``-Godot`` (``godot=False``) leaves out
+    the Godot entries: their check did not run, so they cannot have matched.
+    """
+    failed = {(row.model, row.check) for row in results if not row.passed}
+    return [
+        entry
+        for entry in entries
+        if (entry.model, entry.check) not in failed and (godot or not is_godot_check(entry.check))
+    ]
+
+
 def report_name(generated_at: datetime | None = None) -> str:
     """``check-YYYY-MM-DD.md`` for the day of ``generated_at`` (UTC by default)."""
     moment = generated_at or datetime.now(timezone.utc)
@@ -91,6 +118,8 @@ def write_report(
     known: Mapping[tuple[str, str], str],
     generated_at: datetime | None = None,
     filter_text: str = "",
+    exception_entries: Sequence[KnownException] = (),
+    godot: bool = True,
 ) -> Path:
     """Write the Markdown report and return its path.
 
@@ -98,7 +127,9 @@ def write_report(
     ``known`` the exception reasons keyed by ``(model, check)``. A model is clean with no failure, has known
     failures when every failure matches, and is failed otherwise; only a failed model blocks the run. Every
     failed row gets one line; a known one ends with ``known: <reason>``. ``filter_text`` is shown so a filtered
-    report cannot be mistaken for the full run.
+    report cannot be mistaken for the full run. ``exception_entries`` lets a full run list the entries that
+    matched no failure, with their line numbers; a filtered report says instead that the list was not checked.
+    ``godot`` says whether the Godot step ran; without it the Godot entries are not judged, and the report says so.
     """
     moment = generated_at or datetime.now(timezone.utc)
     target = Path(path)
@@ -135,11 +166,13 @@ def write_report(
             f"- Checks: {len(results)}",
             f"- Differences: {len(failed)} ({len(known_rows)} known, {len(unresolved)} unresolved)",
             f"- Result: {'PASS' if not unresolved else 'FAIL'}",
-            "",
-            "## Failures",
-            "",
         ]
     )
+    if filter_text:
+        lines.append("- Unused exceptions: not checked (filtered run)")
+    elif not godot and any(is_godot_check(entry.check) for entry in exception_entries):
+        lines.append("- Godot exceptions: not checked (run without -Godot)")
+    lines.extend(["", "## Failures", ""])
     if not failed:
         lines.append("No failures.")
     else:
@@ -151,6 +184,17 @@ def write_report(
             if (row.model, row.check) in known:
                 line += f" — known: {_one_line(known[(row.model, row.check)])}"
             lines.append(line)
+    if not filter_text:
+        unused = unused_exceptions(exception_entries, results, godot)
+        lines.extend(["", "## Unused exceptions", ""])
+        if not unused:
+            lines.append("None.")
+        else:
+            for entry in unused:
+                lines.append(
+                    f"- line {entry.line}: {_code(entry.model)} — {_code(entry.check)}: "
+                    f"{_one_line(entry.reason)}"
+                )
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
 

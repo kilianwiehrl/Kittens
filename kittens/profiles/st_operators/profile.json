@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "name": "St. Operators",
   "model_folders": [
     "game/modules/*/models/*"
@@ -24,6 +25,11 @@
     "grip": "Grip",
     "support": "Support",
     "magazine": "Magazine"
+  },
+  "item_length": {
+    "file": "game/modules/shooter/data/weapons.json",
+    "id": "{name}",
+    "key": "look.length"
   },
   "protected_list": "tools/models/hand_edited.txt",
   "hooks": {}
