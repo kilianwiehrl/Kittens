@@ -90,6 +90,7 @@ machine path (`load` refuses one).
 | `up_axis` | no | Axis that is up in the exported `.glb`, default `+Y` |
 | `forward_axis` | no | Where a gun's muzzle points in Blender, default `+X` |
 | `markers` | no | Role -> empty name, e.g. `{"muzzle": "Muzzle"}` |
+| `item_length` | no | Where the game keeps a gun's length: `{"file": "<data file>", "id": "{name}", "key": "look.length"}` – the item whose `"id"` matches, the dotted key inside it; the file may have `//` comments. The Size tool shows the number and writes it only when the user ticks it |
 | `protected_list` | no | File listing hand-edited models never to overwrite |
 | `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one |
 
@@ -122,7 +123,9 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
 - **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
   its origin, muzzle forward; obstacles face −Z at the front.
 - **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,
-  `Magazine`. A gun's model length is also in its item's `look` in `game/modules/shooter/data/weapons.json`.
+  `Magazine`. A gun's model length is also in its item's `look` in `game/modules/shooter/data/weapons.json`
+  (item `"id"` = model name, `look.length` in metres; the file is JSON with `//` comments). The profile names it in
+  `item_length`; the Size tool (KIT-24) changes that one number only when the user ticks it.
 - **People:** MPFB (MakeHuman) body with the Mixamo skeleton (`mixamorig:*`), `--match-rig` T-pose; clips retarget in
   the game (`game/scripts/Battle/ClipRetarget.cs`). Gear goes on by slot via `tools/models/fit_gear.py`; fixes are
   stored in `tools/models/gear_fit.json` and re-applied on every rebuild (`tools/models/build_person_test.ps1`).
