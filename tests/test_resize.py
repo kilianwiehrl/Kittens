@@ -5,6 +5,7 @@ Markers move with the model, the grip stays at the origin, the saved .glb has th
 the game's data changes only when the tick box is on (a temp copy of a commented data file, never the real game).
 """
 
+import codecs
 import importlib
 import math
 import sys
@@ -221,7 +222,7 @@ def test_the_game_data_entry_is_checked():
     game = _game()
     settings = _settings(game)
     assert resize.item_length(_profile(extra={}), settings) is None, "no item_length: the tool only shows the length"
-    for bad in ({"file": "C:/data/w.json"}, {"file": "/data/w.json"}, {"file": "../w.json"}, {"file": ""}, "w.json"):
+    for bad in ({"file": "C:/path/to/w.json"}, {"file": "/path/to/w.json"}, {"file": "../w.json"}, {"file": ""}, "w.json"):
         try:
             resize.item_length(_profile(extra={"item_length": bad}), settings, "pistol_test")
         except resize.ResizeError as error:
@@ -249,7 +250,7 @@ def test_the_game_data_entry_is_checked():
 
 def test_a_byte_order_mark_and_windows_line_endings_survive_the_write():
     game = _game()
-    raw = b"\xef\xbb\xbf" + DATA_TEXT.replace("\n", "\r\n").encode("utf-8")
+    raw = codecs.BOM_UTF8 + DATA_TEXT.replace("\n", "\r\n").encode("utf-8")
     (game / DATA_FILE).write_bytes(raw)
     target = resize.item_length(_profile(), _settings(game), "pistol_test")
     assert resize.write_item_length(target, 0.21649) == "0.216"

@@ -25,6 +25,7 @@ changes only that one number and keeps every other character, so comments and la
 
 from __future__ import annotations
 
+import codecs
 import json
 import math
 import os
@@ -426,7 +427,7 @@ def write_item_length(target: ItemLength, metres: float) -> str:
     changed = text[:start] + written + text[end:]
     temp = target.file.with_name(target.file.name + ".kittens-tmp")
     try:
-        temp.write_bytes((b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8"))
+        temp.write_bytes((codecs.BOM_UTF8 if bom else b"") + changed.encode("utf-8"))
         os.replace(temp, target.file)
     except OSError as error:
         temp.unlink(missing_ok=True)
@@ -456,7 +457,7 @@ def _read_text(path: Path) -> tuple[str, bool]:
         data = path.read_bytes()
     except OSError as error:
         raise ResizeError(f"Cannot read {path.name}: {error}") from error
-    bom = data.startswith(b"\xef\xbb\xbf")
+    bom = data.startswith(codecs.BOM_UTF8)
     try:
         return data[3 if bom else 0 :].decode("utf-8"), bom
     except UnicodeDecodeError as error:
