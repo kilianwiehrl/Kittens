@@ -390,7 +390,8 @@ def test_the_panel_draws_the_gun_list_button_and_how_to():
             sections = registry.sections()
             assert "Fit in hands" in sections, list(sections)
             tools = sections["Fit in hands"]
-            assert [tool.name for tool in tools] == ["Show on person"], tools
+            # The section grows a tool per sub-task (KIT-33 adds "Show walking / reloading"); this test owns one.
+            assert "Show on person" in [tool.name for tool in tools], tools
             record = []
             panel.draw_sections(FakeLayout(record), {"Fit in hands": tools})
             assert ("box",) in record and ("label", "Fit in hands") in record, record
