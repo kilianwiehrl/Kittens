@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""KIT-30: the Library tool's "Refresh library" button builds the catalog and makes the missing pictures."""
+"""KIT-30: the Library tool's "Refresh library" button builds the catalog and makes the missing pictures.
+
+The tests copy the shipped sample game (KIT-65) into their own temp folder and use the shipped ``example``
+profile, so they need no game project on this machine.
+"""
 
 import contextlib
 import importlib
@@ -26,37 +30,26 @@ tool = importlib.import_module("kittens.tools.library")
 DATA = Path(__file__).resolve().parent / "data"
 CUBE_GLB = DATA / "cube.glb"  # self-made box, shared with the other tests
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MODELS = "game/modules/shooter/models/weapons"
+SAMPLE_GAME = REPO_ROOT / "samples" / "example_game"
+MODEL_FOLDER = "game/example/models"
+SAMPLE_MODELS = ["slime", "slime_walk", "training_pistol", "watchtower", "worker"]
 
 
-def _game(name, models=("pistol_test",), kind="weapons"):
-    """Make a throw-away game tree that looks like the game's layout and return its root."""
+def _game(name):
+    """Copy the shipped sample game into a temp folder and return its root."""
     root = helpers.temp_dir() / name
-    folder = _model_folder(root, kind)
-    folder.mkdir(parents=True, exist_ok=True)
-    for model in models:
-        shutil.copyfile(CUBE_GLB, folder / f"{model}.glb")
+    shutil.copytree(SAMPLE_GAME, root)
     return root
 
 
 def _model_folder(root, kind="weapons"):
-    return root / "game/modules/shooter/models" / kind
-
-
-def _armature_only(path):
-    """Write a self-made animation clip: an armature with no mesh, like the game's monster clips."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.read_homefile(use_empty=True)
-    bpy.ops.object.armature_add()
-    result = bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=False)
-    assert "FINISHED" in result, result
-    return path
+    return root / MODEL_FOLDER / kind
 
 
 def _entry(name, kind):
     """A catalog entry for the stand-in rules, without a game on disk."""
     return library.ModelEntry(
-        name=name, module="shooter", kind=kind, glb_path=Path("models") / kind / f"{name}.glb"
+        name=name, module="example", kind=kind, glb_path=Path("models") / kind / f"{name}.glb"
     )
 
 
@@ -67,13 +60,13 @@ def _folders(name):
 
 
 def _settings(root):
-    """This machine's settings, pointed at the throw-away game and the shipped profile."""
-    return settings_module.Settings(game_project=str(root), profile="st_operators")
+    """This machine's settings, pointed at the throw-away game and the shipped example profile."""
+    return settings_module.Settings(game_project=str(root), profile="example")
 
 
 def _settings_file(root):
     path = helpers.temp_dir() / f"{root.name}-settings.json"
-    path.write_text(json.dumps({"game_project": str(root), "profile": "st_operators"}), encoding="utf-8")
+    path.write_text(json.dumps({"game_project": str(root), "profile": "example"}), encoding="utf-8")
     return path
 
 
@@ -141,40 +134,47 @@ def test_the_panel_shows_a_library_box_with_the_button():
 
 
 def test_refresh_builds_the_catalog_and_makes_the_pictures():
-    root = _game("refresh", ("pistol_test", "crate_test"))
+    root = _game("refresh")
     catalog, cache = _folders("refresh")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     names = sorted(entry.name for entry in result.models)
-    assert names == ["crate_test", "pistol_test"], names
-    assert len(result.pictures) == 2, result.pictures
+    assert names == SAMPLE_MODELS, names
+    assert len(result.pictures) == 5, result.pictures
     for picture in result.pictures:
         assert picture.ok, picture.error
         assert picture.rendered, "the first refresh must make the pictures"
         assert picture.image_path.is_file(), picture.image_path
-    assert result.new == 2 and result.rendered == 2, result
-    assert result.summary == "2 models, 2 new", result.summary
+    assert result.new == 5 and result.rendered == 5, result
+    assert result.summary == "5 models, 5 new", result.summary
     assert (catalog / library.CATALOG_FILE).is_file(), catalog
 
 
 def test_a_new_glb_shows_after_a_refresh():
-    root = _game("new_glb", ("pistol_test",))
+    root = _game("new_glb")
     catalog, cache = _folders("new_glb")
     first = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert [entry.name for entry in first.models] == ["pistol_test"], [entry.name for entry in first.models]
-    assert first.summary == "1 model, 1 new", first.summary
+    assert sorted(entry.name for entry in first.models) == SAMPLE_MODELS, first.models
+    assert first.summary == "5 models, 5 new", first.summary
 
-    shutil.copyfile(CUBE_GLB, root / MODELS / "extra_test.glb")
+    shutil.copyfile(CUBE_GLB, _model_folder(root, "buildings") / "extra_test.glb")
     second = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     names = [entry.name for entry in second.models]
     assert "extra_test" in names, names
-    assert second.summary == "2 models, 1 new", second.summary
+    assert second.summary == "6 models, 1 new", second.summary
     made = {picture.model_path.stem: picture.rendered for picture in second.pictures}
-    assert made == {"extra_test": True, "pistol_test": False}, made
+    assert made == {
+        "extra_test": True,
+        "slime": False,
+        "slime_walk": False,
+        "training_pistol": False,
+        "watchtower": False,
+        "worker": False,
+    }, made
 
 
 def test_the_second_refresh_reuses_the_pictures():
-    root = _game("again", ("pistol_test", "crate_test"))
+    root = _game("again")
     catalog, cache = _folders("again")
     first = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     stamps = {picture.image_path: picture.image_path.stat().st_mtime_ns for picture in first.pictures}
@@ -184,11 +184,11 @@ def test_the_second_refresh_reuses_the_pictures():
     for picture in second.pictures:
         assert picture.ok, picture.error
         assert picture.image_path.stat().st_mtime_ns == stamps[picture.image_path], "the picture was written again"
-    assert second.summary == "2 models, 0 new", second.summary
+    assert second.summary == "5 models, 0 new", second.summary
 
 
 def test_the_button_refreshes_the_library_in_blender():
-    root = _game("button", ("pistol_test", "crate_test"))
+    root = _game("button")
     catalog, cache = _folders("button")
     kittens = helpers.kittens()
     with _environment(_settings_file(root)):
@@ -198,31 +198,30 @@ def test_the_button_refreshes_the_library_in_blender():
         finally:
             kittens.unregister()
     assert result == {"FINISHED"}, result
-    assert len(list(cache.glob("*.png"))) == 2, list(cache.iterdir())
+    assert len(list(cache.glob("*.png"))) == 5, list(cache.iterdir())
     assert (cache / tool.STATE_FILE).is_file(), list(cache.iterdir())
     assert (catalog / library.CATALOG_FILE).is_file(), catalog
 
 
 def test_an_animation_clip_shows_its_base_model():
-    root = _game("clip", (), kind="monsters")
-    folder = _model_folder(root, "monsters")
-    shutil.copyfile(CUBE_GLB, folder / "giant_scorpion.glb")
-    _armature_only(folder / "giant_scorpion_aim.glb")
+    root = _game("clip")
     catalog, cache = _folders("clip")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert result.summary == "2 models, 2 new", result.summary
+    assert result.summary == "5 models, 5 new", result.summary
     assert not result.failed, [picture.error for picture in result.failed]
     by_name = {picture.model_path.stem: picture for picture in result.pictures}
-    clip = by_name["giant_scorpion_aim"]
+    clip = by_name["slime_walk"]
     assert clip.rendered and clip.image_path.is_file(), clip
     stand_ins = tool.clip_stand_ins(result.models, result.profile)
-    assert stand_ins[clip.model_path].stem == "giant_scorpion", stand_ins
+    assert stand_ins[clip.model_path].stem == "slime", stand_ins
 
 
 def test_a_clip_without_its_base_is_listed():
-    root = _game("clip_alone", (), kind="monsters")
-    _armature_only(_model_folder(root, "monsters") / "giant_scorpion_aim.glb")
+    root = helpers.temp_dir() / "clip_alone"
+    folder = _model_folder(root, "monsters")
+    folder.mkdir(parents=True)
+    shutil.copyfile(SAMPLE_GAME / MODEL_FOLDER / "monsters/slime_walk.glb", folder / "slime_walk.glb")
     catalog, cache = _folders("clip_alone")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
@@ -231,14 +230,14 @@ def test_a_clip_without_its_base_is_listed():
 
 
 def test_a_clip_takes_a_base_only_in_the_rule_kinds():
-    profile = profiles_module.load("st_operators")
+    profile = profiles_module.load("example")
     entries = [
         _entry(name, kind)
         for kind, name in (
-            ("weapons", "shine"),
-            ("weapons", "shine_run"),
-            ("monsters", "scorpion"),
-            ("monsters", "scorpion_run"),
+            ("weapons", "baton"),
+            ("weapons", "baton_walk"),
+            ("monsters", "slime"),
+            ("monsters", "slime_walk"),
         )
     ]
     stand_ins = tool.clip_stand_ins(entries, profile)
@@ -248,20 +247,20 @@ def test_a_clip_takes_a_base_only_in_the_rule_kinds():
 
 
 def test_a_model_without_a_picture_is_in_the_summary():
-    root = _game("broken", ("pistol_test", "crate_test"))
+    root = _game("broken")
     (_model_folder(root) / "broken.glb").write_bytes(b"not a model")
     catalog, cache = _folders("broken")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert result.summary == "3 models, 3 new; 1 model without a picture", result.summary
+    assert result.summary == "6 models, 6 new; 1 model without a picture", result.summary
     assert len(result.failed) == 1, result.failed
     assert "broken.glb" in result.failed[0].error, result.failed[0].error
-    assert result.rendered == 2, result.rendered
+    assert result.rendered == 5, result.rendered
 
 
 def test_without_a_game_project_nothing_is_made():
     catalog, cache = _folders("no_game")
-    profile = profiles_module.load("st_operators")
+    profile = profiles_module.load("example")
     try:
         tool.refresh(settings=settings_module.Settings(), profile=profile, catalog_dir=catalog, cache_dir=cache)
     except library.LibraryError as error:
@@ -272,44 +271,45 @@ def test_without_a_game_project_nothing_is_made():
 
 
 def test_a_broken_memory_makes_every_model_new():
-    root = _game("memory", ("pistol_test",))
+    root = _game("memory")
     catalog, cache = _folders("memory")
     cache.mkdir(parents=True, exist_ok=True)
     (cache / tool.STATE_FILE).write_text("{ not json", encoding="utf-8")
 
     result = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert result.new == 1, result.new
+    assert result.new == 5, result.new
     remembered = json.loads((cache / tool.STATE_FILE).read_text(encoding="utf-8"))
     assert remembered[tool.STATE_KEY], remembered
 
 
 def test_progress_counts_the_models_one_by_one():
-    root = _game("progress", ("pistol_test", "crate_test"))
+    root = _game("progress")
     catalog, cache = _folders("progress")
     job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
 
     job.start()
-    assert (job.total, job.done, job.remaining) == (2, 0, 2), (job.total, job.done, job.remaining)
-    assert job.step() is True, "one picture is done and one model still waits"
-    assert (job.done, job.remaining) == (1, 1), (job.done, job.remaining)
-    assert job.step() is False, "the last model finishes the job"
-    assert (job.done, job.remaining) == (2, 0), (job.done, job.remaining)
+    assert (job.total, job.done, job.remaining) == (5, 0, 5), (job.total, job.done, job.remaining)
+    assert job.step() is True, "one picture is done and models still wait"
+    assert (job.done, job.remaining) == (1, 4), (job.done, job.remaining)
+    while job.step():
+        pass
+    assert (job.done, job.remaining) == (5, 0), (job.done, job.remaining)
     job.finish()
-    assert job.summary == "2 models, 2 new", job.summary
+    assert job.summary == "5 models, 5 new", job.summary
 
 
 def test_one_update_reports_the_progress_to_the_button():
-    root = _game("update", ("pistol_test", "crate_test"))
+    root = _game("update")
     catalog, cache = _folders("update")
     job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     job.start()
     seen = []
 
     assert tool.work_step(job, 0.0, on_progress=lambda done, total: seen.append((done, total))) is True
-    assert seen == [(0, 2)], seen  # no time, no work – but the bar starts at the real count
+    assert seen == [(0, 5)], seen  # no time, no work – but the bar starts at the real count
     assert tool.work_step(job, 60.0, on_progress=lambda done, total: seen.append((done, total))) is False
-    assert seen == [(0, 2), (2, 2)], seen
-    assert job.done == 2, job.done
+    assert seen == [(0, 5), (5, 5)], seen
+    assert job.done == 5, job.done
 
 
 def test_one_refresh_at_a_time():
@@ -388,9 +388,9 @@ for _name, _value in vars(tool.KITTENS_OT_refresh_library).items():
 
 
 @contextlib.contextmanager
-def _in_a_window(name, models=("pistol_test", "crate_test")):
+def _in_a_window(name):
     """Start the button as from the panel in a window: returns (button, context, window manager)."""
-    root = _game(name, models)
+    root = _game(name)
     catalog, cache = _folders(name)
     manager = _WindowManager()
     context = types.SimpleNamespace(window=object(), window_manager=manager, area=None, workspace=None)
@@ -426,11 +426,11 @@ def test_in_a_window_the_button_works_on_its_own_timer():
             if result != {"RUNNING_MODAL"}:
                 break
         assert result == {"FINISHED"}, (result, button.reports)
-        assert button._job.done == button._job.total == 2
+        assert button._job.done == button._job.total == 5
         assert manager.timers == [], "a finished refresh must remove its timer"
         assert tool.busy() is False, "a finished refresh frees the button"
-        assert len(list(cache.glob("*.png"))) == 2, list(cache.iterdir())
-        assert button.reports[-1] == ({"INFO"}, "2 models, 2 new"), button.reports
+        assert len(list(cache.glob("*.png"))) == 5, list(cache.iterdir())
+        assert button.reports[-1] == ({"INFO"}, "5 models, 5 new"), button.reports
 
 
 def test_esc_stops_the_refresh_and_its_timer():
@@ -460,23 +460,27 @@ def _asset_paths(blend_path):
 
 
 def test_refresh_puts_every_model_into_the_asset_browser_library():
-    root = _game("assets", ("pistol_test", "crate_test"))
+    root = _game("assets")
     catalog, cache = _folders("assets")
     job = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     library_dir = cache.parent / "asset-library"
     assert job.asset_dir == library_dir, job.asset_dir
-    assert job.written.asset_count == 2 and not job.written.errors, job.written
-    assert _asset_paths(job.written.library_path) == ["crate_test.glb", "pistol_test.glb"]
+    assert job.written.asset_count == 5 and not job.written.errors, job.written
+    assert _asset_paths(job.written.library_path) == [
+        "slime.glb", "slime_walk.glb", "training_pistol.glb", "watchtower.glb", "worker.glb"
+    ]
     assert (library_dir / library.CATALOG_FILE).is_file(), "the catalog must sit beside the assets"
 
     shutil.copyfile(CUBE_GLB, _model_folder(root) / "rifle_test.glb")
     again = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert _asset_paths(again.written.library_path) == ["crate_test.glb", "pistol_test.glb", "rifle_test.glb"]
-    assert again.summary == "3 models, 1 new", again.summary
+    assert _asset_paths(again.written.library_path) == [
+        "rifle_test.glb", "slime.glb", "slime_walk.glb", "training_pistol.glb", "watchtower.glb", "worker.glb"
+    ]
+    assert again.summary == "6 models, 1 new", again.summary
 
 
 def test_a_stopped_refresh_keeps_the_models_new():
-    root = _game("stopped", ("pistol_test",))
+    root = _game("stopped")
     catalog, cache = _folders("stopped")
     job = tool.RefreshJob(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
     job.start()
@@ -484,8 +488,8 @@ def test_a_stopped_refresh_keeps_the_models_new():
     assert not (cache / tool.STATE_FILE).exists(), "a stopped refresh must not remember the catalog"
 
     again = tool.refresh(settings=_settings(root), catalog_dir=catalog, cache_dir=cache)
-    assert again.summary == "1 model, 1 new", again.summary
-    assert again.rendered == 0, "the picture of the stopped try is used again"
+    assert again.summary == "5 models, 5 new", again.summary
+    assert again.rendered == 4, "the picture of the stopped try is used again"
 
 
 def test_the_memory_lives_next_to_the_pictures_outside_the_repository():

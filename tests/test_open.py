@@ -164,6 +164,31 @@ def test_import_starts_a_fresh_file_without_the_previous_path():
     assert len(remaining) == 1 and remaining[0].type == "MESH", [obj.name for obj in remaining]
 
 
+def _window(*area_types):
+    regions = [types.SimpleNamespace(type="HEADER"), types.SimpleNamespace(type="WINDOW")]
+    areas = [types.SimpleNamespace(type=kind, regions=regions) for kind in area_types]
+    return types.SimpleNamespace(screen=types.SimpleNamespace(areas=areas))
+
+
+def test_the_import_gets_the_window_and_its_3d_view():
+    # In a real window the file is replaced before the import, and the glTF reader's armature step then needs
+    # bpy.context.object; without a window in the context it fails (wind_shark_attack, KIT-47 review).
+    window = _window("FILE_BROWSER", "VIEW_3D")
+    found = open_model_module._view_context(types.SimpleNamespace(windows=[window]))
+    assert found["window"] is window and found["screen"] is window.screen
+    assert found["area"].type == "VIEW_3D" and found["region"].type == "WINDOW", found
+
+
+def test_the_import_gets_the_window_even_without_a_3d_view():
+    window = _window("FILE_BROWSER")
+    found = open_model_module._view_context(types.SimpleNamespace(windows=[window]))
+    assert found == {"window": window, "screen": window.screen}, found
+
+
+def test_the_import_runs_without_any_window():
+    assert open_model_module._view_context(types.SimpleNamespace(windows=[])) == {}
+
+
 def test_units_scale_children_once_and_move_roots():
     glb = _gun_glb()
     profile = _profile(units="CENTIMETERS", source_rules=[])
@@ -285,15 +310,15 @@ def _restore_settings(old):
 
 
 def test_the_open_browser_starts_in_the_game_model_folder():
-    root, _model = _game("browser_folder")
-    old = _point_settings_at("browser_folder_settings.json", game_project=str(root), profile="st_operators")
+    root = helpers.temp_dir() / "browser_folder"
+    (root / "game/example/models/weapons").mkdir(parents=True)
+    old = _point_settings_at("browser_folder_settings.json", game_project=str(root), profile="example")
     try:
-        models = root / "game/modules"
-        assert open_model_module.start_folder() == str(models) + os.sep, open_model_module.start_folder()
+        assert open_model_module.start_folder() == str(root / "game") + os.sep, open_model_module.start_folder()
         # The game project itself is the fallback when the profile's model folders do not exist there.
         bare = helpers.temp_dir() / "browser_folder_bare_game"
         bare.mkdir()
-        bare_settings = settings_module.Settings(game_project=str(bare), profile="st_operators")
+        bare_settings = settings_module.Settings(game_project=str(bare), profile="example")
         assert open_model_module.start_folder(bare_settings) == str(bare) + os.sep
         # No profile, no game project or a broken profile keeps Blender's last folder instead of failing.
         assert open_model_module.start_folder(settings_module.Settings(game_project=str(root))) == ""
@@ -305,8 +330,12 @@ def test_the_open_browser_starts_in_the_game_model_folder():
 
 
 def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
-    root, model = _game("browser_invoke")
-    old = _point_settings_at("browser_invoke_settings.json", game_project=str(root), profile="st_operators")
+    root = helpers.temp_dir() / "browser_invoke"
+    model_folder = root / "game/example/models/weapons"
+    model_folder.mkdir(parents=True)
+    model = model_folder / "training_pistol.glb"
+    shutil.copyfile(CUBE_GLB, model)
+    old = _point_settings_at("browser_invoke_settings.json", game_project=str(root), profile="example")
     try:
         # A Blender operator cannot be instantiated outside bpy.ops, so invoke runs on a stand-in that only has to
         # carry the filepath; it is the same invoke the panel button and F3 call.
@@ -317,7 +346,7 @@ def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
         result = open_model_module.KITTENS_OT_open_model.invoke(operator, context, types.SimpleNamespace())
         assert result == {"RUNNING_MODAL"}, result
         assert window_manager.calls == [operator], "the browser must be asked for, not a model opened"
-        assert Path(operator.filepath) == root / "game/modules", operator.filepath
+        assert Path(operator.filepath) == root / "game", operator.filepath
 
         # A path the operator already carries stays, so Blender opens its folder with that file selected.
         operator.filepath = str(model)
@@ -326,6 +355,36 @@ def test_the_open_operator_asks_for_a_file_when_it_has_no_path():
         assert len(window_manager.calls) == 2, "every invoke asks for the browser again"
     finally:
         _restore_settings(old)
+
+
+def test_the_open_browser_asks_for_a_model_file_when_none_was_picked():
+    """KIT-60: with no file picked Blender hands over the folder; that must not read as a missing model."""
+    bpy.ops.wm.read_homefile(use_empty=True)
+    before = list(bpy.context.scene.objects)
+    root, _model = _game("browser_no_file")
+    folder_like_model = root / "game/modules/weapons.glb"
+    folder_like_model.mkdir(parents=True)  # a folder may carry a model's suffix
+    for filepath in ("", str(root / "game/modules"), str(root / "game/modules") + os.sep, str(folder_like_model)):
+        operator = types.SimpleNamespace(filepath=filepath)
+        operator.reports = []
+        operator.report = lambda typ, msg: operator.reports.append((typ, msg))
+        result = open_model_module.KITTENS_OT_open_model.execute(operator, bpy.context)
+        assert result == {"CANCELLED"}, (filepath, result)
+        assert operator.reports == [({"ERROR"}, "Pick a .glb or .blend file")], (filepath, operator.reports)
+    assert list(bpy.context.scene.objects) == before, "a cancelled open must change nothing in the scene"
+
+
+def test_the_open_browser_still_reports_a_missing_model_file():
+    """KIT-60: the pick hint must not hide a model file that is really gone."""
+    missing = helpers.temp_dir() / "gone.glb"
+    operator = types.SimpleNamespace(filepath=str(missing))
+    operator.reports = []
+    operator.report = lambda typ, msg: operator.reports.append((typ, msg))
+    result = open_model_module.KITTENS_OT_open_model.execute(operator, bpy.context)
+    assert result == {"CANCELLED"}, result
+    assert len(operator.reports) == 1, operator.reports
+    level, message = operator.reports[0]
+    assert level == {"ERROR"} and "Model not found" in message and str(missing) in message, operator.reports
 
 
 def test_a_broken_settings_file_is_reported_not_left_as_a_traceback():

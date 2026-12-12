@@ -7,7 +7,8 @@
   Dot-source this file; it only defines functions and runs nothing.
 
   Resolve-KittensBlender is what install.ps1 calls. It takes Blender from -Blender, else the environment variable
-  KITTENS_BLENDER, else "blender" in modeler.local.json - an explicit path is used as given and the search is
+  KITTENS_BLENDER, else "blender" in the settings file (modeler.local.json unless -Settings names another) - an
+  explicit path is used as given, and a path from the settings file is reported with that file's name. The search is
   skipped (a broken settings file is only read when it is the only source left). Only when none of those names a
   file does it search, in this order:
 
@@ -34,6 +35,7 @@ function New-BlenderResult {
         [bool]$Explicit = $false,
         [string]$Problem = "",
         [string]$Missing = "",
+        [string]$SettingsFile = "",
         [string[]]$Rejected = @()
     )
     return [pscustomobject]@{
@@ -43,6 +45,7 @@ function New-BlenderResult {
         Explicit = $Explicit
         Problem = $Problem
         Missing = $Missing
+        SettingsFile = $SettingsFile
         Rejected = $Rejected
     }
 }
@@ -278,7 +281,7 @@ function Resolve-GivenBlender {
 }
 
 function Resolve-KittensBlender {
-    <# The Blender install.ps1 uses: -Blender, else KITTENS_BLENDER, else modeler.local.json, else the search. #>
+    <# The Blender install.ps1 uses: -Blender, else KITTENS_BLENDER, else the settings file, else the search. #>
     param(
         [string]$Blender = "",
         [string]$Environment = "",
@@ -309,9 +312,16 @@ function Resolve-KittensBlender {
         if (($null -ne $value) -and ($value -isnot [string])) {
             throw "Settings file ${SettingsFile}: 'blender' must be text"
         }
-        if ($value -and $value.Trim()) { return (Resolve-GivenBlender $value "modeler.local.json") }
+        if ($value -and $value.Trim()) {
+            $name = Split-Path -Leaf $SettingsFile
+            $found = Resolve-GivenBlender $value $name
+            $found.SettingsFile = $name
+            return $found
+        }
     }
-    return (Find-Blender52 -Places $Places -VersionOf $VersionOf)
+    $found = Find-Blender52 -Places $Places -VersionOf $VersionOf
+    if ($SettingsFile) { $found.SettingsFile = Split-Path -Leaf $SettingsFile }
+    return $found
 }
 
 function Get-BlenderProblemMessage {
@@ -326,11 +336,11 @@ function Get-BlenderProblemMessage {
             "folder" { $lines += "The Blender path from $source is a folder, not blender.exe: $($Result.Missing)" }
             default { $lines += "The Blender path from $source does not exist: $($Result.Missing)" }
         }
-        if ($Result.Source -eq "modeler.local.json") {
-            $lines += 'Fix that path, or empty "blender" in modeler.local.json to let the installer search:'
+        if ($Result.Source -in @("-Blender", "KITTENS_BLENDER")) {
+            $lines += "Fix that path, or name Blender in one of these ways:"
         }
         else {
-            $lines += "Fix that path, or name Blender in one of these ways:"
+            $lines += ('Fix that path, or empty "blender" in {0} to let the installer search:' -f $Result.Source)
         }
     }
     else {
@@ -345,6 +355,8 @@ function Get-BlenderProblemMessage {
     }
     $lines += '  .\install.ps1 -Blender "C:\path\to\blender.exe"'
     $lines += '  $env:KITTENS_BLENDER = "C:\path\to\blender.exe"'
-    $lines += '  "blender": "C:/path/to/blender.exe" in modeler.local.json'
+    $settingsName = $Result.SettingsFile
+    if (-not $settingsName) { $settingsName = "modeler.local.json" }
+    $lines += ('  "blender": "C:/path/to/blender.exe" in {0}' -f $settingsName)
     return ($lines -join [Environment]::NewLine)
 }

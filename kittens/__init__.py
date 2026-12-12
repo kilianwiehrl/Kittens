@@ -18,7 +18,7 @@ MODULES = (settings, profiles, registry, open_model, save_model, workspace, pane
 
 
 class KittensPreferences(bpy.types.AddonPreferences):
-    """Add-on preferences: where this machine's ``modeler.local.json`` is (``install.ps1`` sets it)."""
+    """Add-on preferences: this machine's ``modeler.local.json``, and whether a game's own profile may run hooks."""
 
     bl_idname = __package__
 
@@ -29,8 +29,23 @@ class KittensPreferences(bpy.types.AddonPreferences):
         default="",
     )
 
+    game_hooks_game: bpy.props.StringProperty(
+        name="Allowed game project",
+        description=(
+            "The one game project whose own profile may run its Python hook scripts; naming another game withdraws "
+            "this one. Empty: no game's hooks run"
+        ),
+        subtype="DIR_PATH",
+        default="",
+    )
+
     def draw(self, context):
-        self.layout.prop(self, "settings_file")
+        layout = self.layout
+        layout.prop(self, "settings_file")
+        layout.separator()
+        layout.label(text="Game profile hooks")
+        layout.prop(self, "game_hooks_game")
+        layout.label(text="One game at a time. Empty: no game's hook scripts run.", icon="INFO")
 
 
 def register():

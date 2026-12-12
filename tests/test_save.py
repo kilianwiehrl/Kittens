@@ -246,13 +246,14 @@ def test_unsupported_axes_or_units_are_refused_before_writing():
 
 
 def test_operator_uses_the_hand_edited_checkbox():
+    profile = profiles_module.load("example")
     game = helpers.temp_dir() / "operator_game"
-    protected = game / "tools/models/hand_edited.txt"
+    protected = game / profile.protected_list
     protected.parent.mkdir(parents=True)
-    protected.write_text("pistol_test\n", encoding="utf-8")
+    protected.write_text("training_pistol\n", encoding="utf-8")
     settings_file = helpers.temp_dir() / "operator_settings.json"
     settings_file.write_text(
-        json.dumps({"game_project": str(game), "profile": "st_operators"}), encoding="utf-8"
+        json.dumps({"game_project": str(game), "profile": profile.id}), encoding="utf-8"
     )
     old = os.environ.get(settings_module.ENV_VAR)
     os.environ[settings_module.ENV_VAR] = str(settings_file)
@@ -262,7 +263,7 @@ def test_operator_uses_the_hand_edited_checkbox():
     kittens.register()
     try:
         try:
-            refused = bpy.ops.kittens.save_model(target_dir=str(target), name="pistol_test")
+            refused = bpy.ops.kittens.save_model(target_dir=str(target), name="training_pistol")
         except RuntimeError as error:
             # Blender turns an operator's ERROR report into a RuntimeError for Python callers.
             assert "I edited this by hand" in str(error), error
@@ -271,11 +272,11 @@ def test_operator_uses_the_hand_edited_checkbox():
         assert not target.exists(), "a refused save must not create the folder"
 
         allowed = bpy.ops.kittens.save_model(
-            target_dir=str(target), name="pistol_test", hand_edited=True
+            target_dir=str(target), name="training_pistol", hand_edited=True
         )
         assert allowed == {"FINISHED"}, allowed
-        assert (target / "pistol_test.blend").is_file()
-        assert (target / "pistol_test.glb").is_file()
+        assert (target / "training_pistol.blend").is_file()
+        assert (target / "training_pistol.glb").is_file()
     finally:
         kittens.unregister()
         if old is None:
