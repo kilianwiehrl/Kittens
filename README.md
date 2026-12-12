@@ -177,6 +177,23 @@ scaled on all axes only.
 `look.length` in `weapons.json`), the window shows the number there and the one to set. Tick **Also write it into the
 game data** to change it; without the tick the game's files are not touched.
 
+## Fit a gun into the hands
+
+This needs a game project and a profile whose fitting-stage hook exists (St. Operators' built-in profile). The sample
+`example` profile has no hook, so it can list its pistol but not show it.
+
+1. In the Kittens sidebar, find the **Fit in hands** box and pick a gun in the **Gun** list. The list holds the
+   project's models that carry the profile's muzzle marker (`Muzzle`), so it needs `game_project` and a profile.
+2. Click **Show on person**. The game's own `fit_stage` script builds the fitting stage in a temp folder – the game
+   project is only read – and Kittens opens it. Opening it replaces the file that is open in Blender, so save that
+   file first if you still need it.
+3. The stage opens with the chosen gun, its `Muzzle` / `Grip` / `Support` / `Magazine` markers and the test person in
+   the aiming pose; all other guns and people, and the labels, are hidden, and the view is framed on them. The
+   markers are added from the gun's `.glb`, because the game's stage script drops them.
+4. Move the gun with **G** and turn it with **R**. The stage is a temp file, and the game is still unchanged. To keep
+   the fit, run the stage's `apply_fits` script (Scripting tab) or use the game's `tools/fit.ps1` as before; Kittens'
+   own **Save into game** button comes with KIT-34.
+
 ## Check every model
 
 The check opens, saves and compares every model of the active profile – a quick test that a change to the add-on or
@@ -277,6 +294,11 @@ where the button goes:
    The four keys are required and must be non-empty text / an operator class:
    `name` (button text), `section` (panel box), `operator` (a `bpy.types.Operator` subclass with a `kittens.…`
    `bl_idname`), `how_to` (the short help under the button).
+
+   Two optional things make a tool that needs more than a button: `TOOL["draw"]` is a `draw(layout)` function the
+   panel calls above the button (so the tool draws its own fields), and the file may define `register()` and
+   `unregister()` for properties of its own. Kittens calls them once when it registers the tool and once when it
+   removes it again; a tool whose `register()` fails is skipped with a message like any other broken tool.
 2. Reinstall so Blender gets the new file, then restart Blender:
 
    ```powershell

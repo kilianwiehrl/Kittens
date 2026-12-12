@@ -248,6 +248,99 @@ TOOL = {"name": "Bad label", "section": "Tests", "operator": KITTENS_OT_kit14_ba
         _forget(module_names)
 
 
+def test_a_tool_can_draw_its_own_controls_and_keep_a_property():
+    """KIT-32: a tool brings its fields (TOOL['draw']) and its own properties (register/unregister)."""
+    source = _tool_source("KITTENS_OT_kit32_controls", "kittens.kit32_controls", "Own controls")
+    source += '''
+
+def draw(layout):
+    layout.label(text="The tool's own list")
+
+
+def register():
+    bpy.types.Scene.kit32_tool_value = bpy.props.StringProperty(name="Value")
+
+
+def unregister():
+    if hasattr(bpy.types.Scene, "kit32_tool_value"):
+        del bpy.types.Scene.kit32_tool_value
+
+
+TOOL["draw"] = draw
+'''
+    folder = helpers.temp_dir() / "own_controls"
+    _path, module_name = _write(folder, "kit32_controls.py", source)
+    kittens = helpers.kittens()
+
+    class Layout:
+        """Records the labels a tool draws."""
+
+        def __init__(self, record):
+            self.record = record
+            self.scale_y = 1.0
+
+        def label(self, text="", **options):
+            self.record.append(text)
+
+        def box(self):
+            return self
+
+        def column(self, align=False):
+            return self
+
+        def operator(self, idname, text="", **options):
+            return None
+
+    try:
+        with _tools_dir(folder):
+            kittens.register()
+            tool = next(item for item in registry.tools() if item.name == "Own controls")
+            assert tool.draw is not None, "TOOL['draw'] was not kept"
+            assert hasattr(bpy.types.Scene, "kit32_tool_value"), "the tool's register() did not run"
+            labels = []
+            panel = importlib.import_module("kittens.ui.panel")
+            panel.draw_sections(Layout(labels), {"Tests": [tool]})
+            assert "The tool's own list" in labels, labels
+    finally:
+        kittens.unregister()
+        _forget([module_name])
+        assert not hasattr(bpy.types.Scene, "kit32_tool_value"), "the tool's unregister() did not run"
+
+
+def test_a_tool_with_a_bad_draw_or_a_failing_setup_is_skipped():
+    bad_draw = _tool_source("KITTENS_OT_kit32_bad_draw", "kittens.kit32_bad_draw", "Bad draw")
+    bad_draw += '\nTOOL["draw"] = "text"\n'
+    bad_setup = _tool_source("KITTENS_OT_kit32_bad_setup", "kittens.kit32_bad_setup", "Bad setup")
+    bad_setup += '\n\ndef register():\n    raise RuntimeError("no property")\n'
+    folder = helpers.temp_dir() / "bad_draw"
+    paths = [
+        _write(folder, "kit32_bad_draw.py", bad_draw),
+        _write(folder, "kit32_bad_setup.py", bad_setup),
+    ]
+    module_names = [module_name for _path, module_name in paths]
+    kittens = helpers.kittens()
+    registered = False
+    try:
+        found, problems = registry.discover(folder)
+        assert [tool.name for tool in found] == ["Bad setup"], [tool.name for tool in found]
+        message = "\n".join(problems)
+        assert "TOOL['draw'] must be a function" in message, problems
+        output = io.StringIO()
+        with _tools_dir(folder), contextlib.redirect_stdout(output):
+            registered = True
+            kittens.register()
+        assert "kit32_bad_setup.py" in output.getvalue(), output.getvalue()
+        assert "no property" in output.getvalue(), output.getvalue()
+        assert not hasattr(bpy.types, "KITTENS_OT_kit32_bad_setup"), "a failed setup must not register the operator"
+    finally:
+        if registered:
+            try:
+                kittens.unregister()
+            except (RuntimeError, ValueError):
+                pass  # a partially registered add-on may have lost a class already
+        _forget(module_names)
+
+
 def test_discover_sorts_by_section_then_name():
     folder = helpers.temp_dir() / "sorted_tools"
     files = [

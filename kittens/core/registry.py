@@ -9,15 +9,22 @@ dict::
         "section": "View",                         # panel section the button goes into
         "operator": KITTENS_OT_frame_selected,     # a bpy.types.Operator subclass defined in the same file
         "how_to": "Click a part, then this button: the view zooms to it.",  # short help under the button
+        "draw": draw_my_controls,                  # optional: the tool's own controls above its button
     }
 
 :func:`discover` imports every tool file and checks its ``TOOL``; :func:`register` registers the operators and keeps
 the tools, so the panel (``ui/panel.py``) draws one box per ``section`` with a big button and the how-to text below
 it. Adding a tool needs no change anywhere else: drop the file into ``tools/`` and reload Kittens.
 
-A broken file – bad Python, no ``TOOL``, missing or empty keys, an operator that is not a ``bpy.types.Operator``
-subclass, or an operator another tool already uses – is skipped with a message that names the file. It never stops
-Kittens or the other tools from loading.
+A tool that needs more than a button gives ``TOOL`` a ``draw(layout)`` function; the panel calls it above the
+button, and the tool draws its own fields there (``tools/fit_pick.py`` lists the guns this way). A tool that keeps
+properties may also define module-level ``register()`` and ``unregister()``: :func:`register` calls them once per
+tool, before its operator is registered, and :func:`unregister` calls them again after the operator is removed.
+
+A broken file – bad Python, no ``TOOL``, missing or empty keys, a ``draw`` that is not callable, an operator that
+is not a ``bpy.types.Operator`` subclass, or an operator another tool already uses – is skipped with a message that
+names the file. A tool whose own ``register()`` fails is skipped the same way. It never stops Kittens or the other
+tools from loading.
 
 :func:`unregister` removes exactly the operators :func:`register` registered, so the add-on can be disabled and
 enabled again (Blender's "Reload Scripts") any number of times.
@@ -55,6 +62,8 @@ class Tool:
     operator: type  # bpy.types.Operator subclass
     how_to: str
     module: str  # the tool file's name without .py, e.g. "frame_selected" (used in skip messages)
+    draw: object | None = None  # optional draw(layout): the tool's own controls, above its button
+    plugin: object | None = None  # the tool's module, for its optional register() / unregister()
 
 
 _tools: list[Tool] = []
@@ -112,9 +121,17 @@ def register():
     for problem in problems:
         print(f"Kittens: skipped tool file {problem}")
     for tool in found:
+        setup = getattr(tool.plugin, "register", None)
+        if callable(setup):
+            try:
+                setup()
+            except Exception as error:  # noqa: BLE001 – one broken tool must not stop the others
+                print(f"Kittens: skipped tool file {tool.module}.py: its register() failed: {error}")
+                continue
         try:
             bpy.utils.register_class(tool.operator)
         except Exception as error:  # noqa: BLE001 – one broken tool must not stop the others
+            _teardown(tool)
             print(f"Kittens: skipped tool file {tool.module}.py: cannot register '{tool.operator.bl_idname}': {error}")
             continue
         _tools.append(tool)
@@ -127,7 +144,18 @@ def unregister():
             bpy.utils.unregister_class(tool.operator)
         except (RuntimeError, ValueError):
             pass  # already gone (Blender replaced it during a reload); nothing to remove
+        _teardown(tool)
     _tools.clear()
+
+
+def _teardown(tool: Tool) -> None:
+    """Call the tool's own ``unregister()``, if it has one; a failure is reported, never raised."""
+    teardown = getattr(tool.plugin, "unregister", None)
+    if callable(teardown):
+        try:
+            teardown()
+        except Exception as error:  # noqa: BLE001 – a tool cannot stop the add-on from shutting down
+            print(f"Kittens: cannot clean up tool file {tool.module}.py: {error}")
 
 
 def _tool_files(base: Path) -> list[Path]:
@@ -176,10 +204,15 @@ def _read(module, stem: str) -> Tool:
     bl_idname = getattr(operator, "bl_idname", "")
     if not isinstance(bl_idname, str) or "." not in bl_idname:
         raise ToolError(f"operator {operator.__name__} needs a bl_idname like 'kittens.example'")
+    draw = description.get("draw")
+    if draw is not None and not callable(draw):
+        raise ToolError("TOOL['draw'] must be a function")
     return Tool(
         name=description["name"].strip(),
         section=description["section"].strip(),
         operator=operator,
         how_to=description["how_to"].strip(),
         module=stem,
+        draw=draw,
+        plugin=module,
     )

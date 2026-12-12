@@ -277,12 +277,16 @@ def draw_last_error(layout, message: str) -> None:
 def draw_sections(layout, sections: dict) -> None:
     """Draw one box per section in ``sections`` (name -> list of ``registry.Tool``) into ``layout``.
 
-    Each tool is a big button for its operator with its how-to text below.
+    Each tool is a big button for its operator with its how-to text below. A tool with its own controls
+    (``Tool.draw``, e.g. the Gun list of the Fit in hands tool) draws them above the button.
     """
     for name, tools in sections.items():
         box = layout.box()
         box.label(text=name)
         for tool in tools:
+            draw = getattr(tool, "draw", None)
+            if callable(draw):
+                draw(box)
             column = box.column(align=True)
             column.scale_y = BUTTON_HEIGHT
             column.operator(tool.operator.bl_idname, text=tool.name)
