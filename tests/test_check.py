@@ -12,6 +12,7 @@ started.
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -545,6 +546,66 @@ def test_godot_rows_are_folded_into_the_run():
     crate = next(row for row in run.model_runs if row.model == "test/props/crate")
     assert not crate.passed and crate.failures == 1, crate
     assert run.exit_code == 1
+
+
+SAMPLE_GAME = helpers.REPO_ROOT / "samples" / "example_game"
+
+
+def test_the_shipped_sample_game_passes_the_check():
+    """KIT-65: the example profile and the sample game pass the check without a real game project."""
+    profile = profiles_module.load("example")
+    local = settings_module.Settings(game_project=str(SAMPLE_GAME))
+    before = _snapshot(SAMPLE_GAME)
+    run = _run("sample_game", SAMPLE_GAME, profile, local)
+
+    assert set(run.models) == {
+        "example/buildings/watchtower",
+        "example/monsters/slime",
+        "example/monsters/slime_walk",
+        "example/people/worker",
+        "example/weapons/training_pistol",
+    }, run.models
+    assert not run.failures, _failure_text(run)
+    assert run.exit_code == 0
+    clip_checks = {row.check for row in run.results if row.model == "example/monsters/slime_walk"}
+    assert {"base.bones", "base.animation bones"} <= clip_checks, clip_checks
+    assert _snapshot(SAMPLE_GAME) == before, "the check must not write into the sample game"
+
+
+def test_the_check_names_the_profile_and_where_it_came_from():
+    root, profile, local = _game("game_origin")
+    game_file = root / profiles_module.GAME_PROFILE
+    game_file.parent.mkdir(parents=True, exist_ok=True)
+    game_file.write_text(
+        json.dumps(
+            {
+                "name": "Game Own",
+                "model_folders": profile.model_folders,
+                "source_rules": profile.source_rules,
+                "base_rules": profile.base_rules,
+            }
+        ),
+        encoding="utf-8",
+    )
+    lines = []
+    results = helpers.temp_dir() / "game_origin_results.json"
+
+    def collect(*args, **kwargs):
+        lines.append("".join(str(arg) for arg in args))
+
+    run = run_check.run_check(
+        settings=local,  # no profile id: the game's own file is enough
+        temp_dir=helpers.temp_dir() / "game_origin_check",
+        results_path=results,
+        log=collect,
+    )
+
+    assert "== Profile: Game Own (from the game project)" in lines, lines
+    assert not run.failures, _failure_text(run)
+    document = json.loads(results.read_text(encoding="utf-8"))
+    assert document["profile"]["origin"] == "from the game project"
+    assert document["profile"]["file"] == str(game_file)
+    assert document["profile"]["format"] == 1
 
 
 if __name__ == "__main__":

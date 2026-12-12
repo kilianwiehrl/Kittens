@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""KIT-20: the Markdown report and the known-exceptions list.
+"""KIT-20: the Markdown report and the known-exceptions list. KIT-61 adds the unused-exception warning.
 
 The report tests do not need a model: they feed :func:`report.write_report` fixed rows. The run tests reuse
 KIT-19's self-made models to prove that a known failure is still reported but no longer fails the run, while an
-unknown one does.
+unknown one does. KIT-61's tests prove that an entry matching no failure is listed with its line number and
+printed, that a filtered run does not warn, and that neither case changes the exit code.
 """
 
 from __future__ import annotations
@@ -38,6 +39,22 @@ def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _section(text: str, title: str) -> str:
+    """The text of one ``## title`` section, up to the next level-2 heading."""
+    start = text.index(title) + len(title)
+    end = text.find("\n## ", start)
+    return text[start:] if end == -1 else text[start:end]
+
+
+def _logger(lines: list[str]):
+    """A ``run_check`` logger that keeps the lines; it accepts the ``end`` keyword too."""
+
+    def log(*args, **kwargs):
+        lines.append(" ".join(str(arg) for arg in args))
+
+    return log
 
 
 def test_a_valid_exceptions_file_is_read():
@@ -193,7 +210,7 @@ def test_a_report_without_failures_says_so():
     assert "No failures." in text
 
 
-def _run(name: str, root: Path, profile, local, **options):
+def _run(name: str, root: Path, profile, local, log=None, **options):
     results = helpers.temp_dir() / name / "reports" / "check-results.json"
     return (
         run_check.run_check(
@@ -201,7 +218,7 @@ def _run(name: str, root: Path, profile, local, **options):
             profile=profile,
             temp_dir=helpers.temp_dir() / f"{name}_check",
             results_path=results,
-            log=lambda *args, **kwargs: None,
+            log=log or (lambda *args, **kwargs: None),
             **options,
         ),
         results,
@@ -229,8 +246,11 @@ def test_a_known_failure_is_reported_but_does_not_fail_the_run():
     assert "- Result: PASS" in text, text
     assert "known: the scripted crate is scaled by the game build" in text, text
     assert "game.size" in text
+    assert "## Unused exceptions" in text and "None." in _section(text, "## Unused exceptions"), text
 
     document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert document["unused_exceptions"] == [], document["unused_exceptions"]
+    assert document["unused_exceptions_checked"] is True, document["unused_exceptions_checked"]
     assert document["summary"]["known"] == 1, document["summary"]
     assert document["summary"]["unresolved"] == 0, document["summary"]
     assert document["summary"]["failed"] == 0, document["summary"]
@@ -316,6 +336,173 @@ def test_a_broken_exceptions_file_stops_the_run():
         assert "reason" in str(error)
     else:
         raise AssertionError("a broken exceptions file must stop the run")
+
+
+def test_the_report_lists_unused_exceptions_with_their_line_numbers():
+    path = helpers.temp_dir() / "check-unused.md"
+    results = [_row("a", "saved glb.size", "1", "2", False)]
+    entries = [
+        report.KnownException("a", "saved glb.size", "baked gun", 3),
+        report.KnownException("b", "game.bones", "fixed in the game build", 9),
+    ]
+    report.write_report(
+        path,
+        "Test Game",
+        ["a", "b"],
+        results,
+        {("a", "saved glb.size"): "baked gun"},
+        GENERATED,
+        exception_entries=entries,
+    )
+    text = path.read_text(encoding="utf-8")
+
+    unused = _section(text, "## Unused exceptions")
+    assert "line 9: `b` — `game.bones`: fixed in the game build" in unused, unused
+    assert "line 3" not in unused, "a matched entry must not be listed as unused"
+
+
+def test_a_filtered_report_says_unused_exceptions_were_not_checked():
+    path = helpers.temp_dir() / "check-filtered-unused.md"
+    entries = [report.KnownException("shooter/people/person_test", "base.source", "no source", 12)]
+    report.write_report(
+        path, "Test Game", ["a"], [], {}, GENERATED, filter_text="crate", exception_entries=entries
+    )
+    text = path.read_text(encoding="utf-8")
+
+    assert "- Unused exceptions: not checked (filtered run)" in text, text
+    assert "## Unused exceptions" not in text, "a filtered run must not list entries it did not check"
+    assert "person_test" not in text, text
+
+
+def test_godot_exceptions_are_only_judged_when_godot_ran():
+    """KIT-61 review: without -Godot the Godot checks never ran, so their entries cannot be unused."""
+    entries = [
+        report.KnownException("*", "godot", "no Godot on the build machine", 2),
+        report.KnownException("a", "godot.import", "Godot warns about the baked mesh", 4),
+        report.KnownException("b", "game.bones", "fixed in the game build", 6),
+    ]
+    assert report.is_godot_check("godot") and report.is_godot_check("godot.import")
+    assert not report.is_godot_check("godotish") and not report.is_godot_check("game.bones")
+
+    without = report.unused_exceptions(entries, [], godot=False)
+    assert [entry.line for entry in without] == [6], without
+    with_godot = report.unused_exceptions(entries, [], godot=True)
+    assert [entry.line for entry in with_godot] == [2, 4, 6], with_godot
+
+    path = helpers.temp_dir() / "check-no-godot.md"
+    report.write_report(path, "Test Game", ["a", "b"], [], {}, GENERATED, exception_entries=entries, godot=False)
+    text = path.read_text(encoding="utf-8")
+    assert "- Godot exceptions: not checked (run without -Godot)" in text, text
+    unused = _section(text, "## Unused exceptions")
+    assert "line 6" in unused and "line 2" not in unused and "line 4" not in unused, unused
+
+    path = helpers.temp_dir() / "check-godot.md"
+    report.write_report(path, "Test Game", ["a", "b"], [], {}, GENERATED, exception_entries=entries, godot=True)
+    text = path.read_text(encoding="utf-8")
+    assert "Godot exceptions: not checked" not in text, text
+    unused = _section(text, "## Unused exceptions")
+    assert "line 2" in unused and "line 4" in unused and "line 6" in unused, unused
+
+
+def test_a_run_without_godot_does_not_warn_about_godot_exceptions():
+    root, profile, local = model_tests._game("report_no_godot")
+    exceptions = _write(
+        helpers.temp_dir() / "no_godot.txt",
+        "test/props/crate | godot.import | Godot warns about the crate\n"
+        "test/props/old | game.size | the old problem is fixed\n",
+    )
+    logged: list[str] = []
+    run, results_path = _run(
+        "report_no_godot", root, profile, local, exceptions_path=exceptions, log=_logger(logged)
+    )
+
+    assert run.exit_code == 0, run.failures
+    assert not any("godot.import" in line for line in logged), logged
+    assert any("line 2" in line and "test/props/old" in line for line in logged), logged
+    document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert [entry["line"] for entry in document["unused_exceptions"]] == [2], document["unused_exceptions"]
+    text = run.report_path.read_text(encoding="utf-8")
+    assert "- Godot exceptions: not checked (run without -Godot)" in text, text
+
+
+def test_an_unused_exception_is_a_warning_in_a_full_run():
+    root, profile, local = model_tests._game("report_unused")
+    exceptions = _write(
+        helpers.temp_dir() / "unused.txt",
+        "test/props/old | game.size | the old problem is fixed\n",
+    )
+    logged: list[str] = []
+    run, results_path = _run(
+        "report_unused", root, profile, local, exceptions_path=exceptions, log=_logger(logged)
+    )
+
+    assert run.exit_code == 0, run.failures
+    text = run.report_path.read_text(encoding="utf-8")
+    unused = _section(text, "## Unused exceptions")
+    assert "line 1: `test/props/old` — `game.size`: the old problem is fixed" in unused, unused
+    assert any("unused exception" in line.lower() for line in logged), logged
+    assert any("line 1" in line and "test/props/old" in line for line in logged), logged
+
+    document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert document["unused_exceptions"] == [
+        {
+            "model": "test/props/old",
+            "check": "game.size",
+            "reason": "the old problem is fixed",
+            "line": 1,
+        }
+    ], document["unused_exceptions"]
+    assert document["unused_exceptions_checked"] is True, document["unused_exceptions_checked"]
+
+
+def test_a_filtered_run_does_not_warn_about_unused_exceptions():
+    root, profile, local = model_tests._game("report_filtered")
+    exceptions = _write(
+        helpers.temp_dir() / "filtered.txt",
+        "shooter/people/person_test | base.source | no source and no base model\n",
+    )
+    logged: list[str] = []
+    run, results_path = _run(
+        "report_filtered",
+        root,
+        profile,
+        local,
+        filter="crate",
+        exceptions_path=exceptions,
+        log=_logger(logged),
+    )
+
+    assert run.models == [CRATE], run.models
+    assert run.exit_code == 0, run.failures
+    text = run.report_path.read_text(encoding="utf-8")
+    assert "- Unused exceptions: not checked (filtered run)" in text, text
+    assert "## Unused exceptions" not in text, text
+    assert not [line for line in logged if "unused exception" in line.lower()], logged
+
+    document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert document["unused_exceptions"] == [], document["unused_exceptions"]
+    assert document["unused_exceptions_checked"] is False, document["unused_exceptions_checked"]
+
+
+def test_an_unused_exception_does_not_change_a_failing_exit_code():
+    root, profile, local = model_tests._game("report_unused_fail")
+    model_tests._scale_game_model(root / model_tests.MODEL_FOLDER / "props" / "crate.glb", 1.05)
+    exceptions = _write(
+        helpers.temp_dir() / "unused_fail.txt",
+        "test/props/old | game.size | the old problem is fixed\n",
+    )
+    run, results_path = _run(
+        "report_unused_fail", root, profile, local, exceptions_path=exceptions
+    )
+
+    assert {(row.model, row.check) for row in run.failures} == {(CRATE, GAME_SIZE)}, run.failures
+    assert run.exit_code == 1, "an unused entry must not hide a real difference"
+    text = run.report_path.read_text(encoding="utf-8")
+    assert "line 1: `test/props/old`" in _section(text, "## Unused exceptions"), text
+
+    document = json.loads(results_path.read_text(encoding="utf-8"))
+    assert len(document["unused_exceptions"]) == 1, document["unused_exceptions"]
+    assert document["unused_exceptions_checked"] is True, document["unused_exceptions_checked"]
 
 
 if __name__ == "__main__":

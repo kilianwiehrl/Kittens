@@ -38,12 +38,16 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-08 | St. Operators' monster clips are **animation-only exports of their base model's `.blend`**; the profile's `base_rules` map them to it, and a model with neither a source nor a base is a `base.source` difference. |
 | 2026-12-11 | Double-click in the Asset Browser is **not supported** (Blender gives add-ons no double-click hook, and dragging an asset only appends it). It is replaced by **both** a right-click entry ("Open model" in `ASSETBROWSER_MT_context_menu`) and a panel button ("Open selected model"), plus drag-and-drop of `.glb` / `.gltf` into the 3D view through a `bpy.types.FileHandler`. The operator has no `UNDO` (it replaces the open file). |
 | 2026-12-11 | **User decision – profiles live in both places; the game's own wins.** St. Operators is the main target, but Kittens may serve other games. (1) The St. Operators profile **stays built in** for now (`kittens/profiles/st_operators/`): it holds no game assets, only folder and script patterns. (2) A game may **ship its own profile** in its repository (`<game>/kittens/profile.json`), which wins over a built-in one, so a game needs no Kittens change; profiles get a `format` version, and a game's hook scripts run only after the user allows them (KIT-64). St. Operators' profile can move into the game later without a Kittens change. (3) Kittens ships a neutral **example profile with a self-made sample game**, used by tests, CI and the guide instead of St. Operators where the game's own rules don't matter (KIT-65). |
+| 2026-12-11 | **A game's own profile runs no hook scripts unless the user allows that game** (KIT-64). Code from a game repository must never run silently: `<game>/kittens/profile.json` loads with its `hooks` dropped, and the panel says they were skipped, until the user names that game project under "Allowed game project" in the add-on preferences (empty by default). The preference holds **one** game at a time – naming another game withdraws the first. `check.ps1` and scripts run without the add-on's preferences, so they never run a game's hooks. Hooks named by a built-in profile need no permission: that profile is reviewed with Kittens, and the user picked it in the settings. |
 
 ## Public repository rules
 
 - **No personal data or machine paths in tracked files.** User name, local paths (Blender, the game folder), accounts
   and preferences go into git-ignored files: `modeler.local.json` (settings the add-on reads) and `CLAUDE.local.md`
   (notes for agents). Tracked files only show examples (`modeler.local.example.json`).
+  This includes binaries: a `.blend` saved with its window layout keeps the file browser's folder, so tracked
+  `.blend` files are written data-only (`bpy.data.libraries.write`), and `tests/check_private.py` unpacks them and
+  checks their text (KIT-65 review, 2026-12-11).
 - **No secrets** (API keys, tokens – e.g. of AI model services) anywhere in the repository.
 - **No game assets or paid/AI-generated models from the game** in this repository. Tests run against the game project
   named in `modeler.local.json`; the public repo only ships small self-made or CC0 sample models (with their licence
@@ -68,12 +72,15 @@ about 1½–3 weeks more.
 
 ## Profile file (`profile.json`)
 
-A profile lives in `kittens/profiles/<id>/profile.json`; its folder id is what `modeler.local.json` names in
-`profile`. Game paths inside it are relative to the game project and may use globs and `{name}` / `{module}` /
-`{kind}` / `{id}` placeholders – a profile never holds a machine path (`load` refuses one).
+A profile lives in the game project's own `kittens/profile.json` (it wins) or in `kittens/profiles/<id>/profile.json`
+(the built-in fallback; its folder id is what `modeler.local.json` names in `profile` when the game has no profile).
+Every load looks for `<game_project>/kittens/profile.json` first. Game paths inside a profile are relative to the
+game project and may use globs and `{name}` / `{module}` / `{kind}` / `{id}` placeholders – a profile never holds a
+machine path (`load` refuses one).
 
 | Key | Required | Meaning |
 |---|---|---|
+| `format` | no | Profile format version, default `1`; a higher number needs a newer Kittens |
 | `name` | yes | Display name, e.g. "St. Operators" |
 | `model_folders` | yes | Folder patterns relative to the game project, e.g. `game/modules/*/models/*` |
 | `source_rules` | no | How a model's editable `.blend` is found: list of `{"kinds": [...], "folder": "tools/models/blend/{name}.blend"}`; `kinds` empty means every kind |
@@ -83,8 +90,14 @@ A profile lives in `kittens/profiles/<id>/profile.json`; its folder id is what `
 | `up_axis` | no | Axis that is up in the exported `.glb`, default `+Y` |
 | `forward_axis` | no | Where a gun's muzzle points in Blender, default `+X` |
 | `markers` | no | Role -> empty name, e.g. `{"muzzle": "Muzzle"}` |
+| `item_length` | no | Where the game keeps a gun's length: `{"file": "<data file>", "id": "{name}", "key": "look.length"}` – the item whose `"id"` matches, the dotted key inside it; the file may have `//` comments. The Size tool shows the number and writes it only when the user ticks it |
 | `protected_list` | no | File listing hand-edited models never to overwrite |
-| `hooks` | no | Hook name -> script path (game project or profile folder) |
+| `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one |
+
+`format` says which Kittens a profile needs: `1` is the current format, a missing field counts as 1, and a higher
+number is refused with "this profile needs a newer Kittens". A game's own profile may name `hooks`, but its scripts
+run only when the user allows that game in the add-on preferences (off by default); otherwise the hooks are dropped
+and the panel says so.
 
 Unknown keys are kept, not rejected, so a newer profile still loads with an older add-on. A broken file names the
 profile and the key in its message (`ProfileError`).
@@ -94,6 +107,9 @@ profile and the key in its message (`ProfileError`).
 What the profile relies on in the game project (paths relative to the game repository root). If the game changes one
 of these, the profile and the model check (`check.ps1`, KIT-9) are updated to match.
 
+- **Profile place and version:** the built-in copy is `kittens/profiles/st_operators/profile.json` with
+  `"format": 1`; a game's own `kittens/profile.json` wins. Moving this file into the game is a separate step and
+  needs no Kittens change.
 - **Model folders:** `game/modules/<module>/models/<kind>/…glb` (shooter kinds: `weapons`, `people`, `monsters`,
   `buildings`, `soldier`, …). Icons: `game/modules/<module>/icons/<kind>/<id>.png`.
 - **Editable sources:** `tools/models/blend/<name>.blend` for every kind (weapons, buildings, people, monsters). Every
@@ -107,7 +123,9 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
 - **Units and axes:** metres, real size (a tile is 2 m, `module.json` `tileSpacing`); glTF +Y up; a gun's grip is at
   its origin, muzzle forward; obstacles face −Z at the front.
 - **Gun markers** (empties in the gun's `.blend`): `Muzzle` (required), `Grip` (at the origin), optional `Support`,
-  `Magazine`. A gun's model length is also in its item's `look` in `game/modules/shooter/data/weapons.json`.
+  `Magazine`. A gun's model length is also in its item's `look` in `game/modules/shooter/data/weapons.json`
+  (item `"id"` = model name, `look.length` in metres; the file is JSON with `//` comments). The profile names it in
+  `item_length`; the Size tool (KIT-24) changes that one number only when the user ticks it.
 - **People:** MPFB (MakeHuman) body with the Mixamo skeleton (`mixamorig:*`), `--match-rig` T-pose; clips retarget in
   the game (`game/scripts/Battle/ClipRetarget.cs`). Gear goes on by slot via `tools/models/fit_gear.py`; fixes are
   stored in `tools/models/gear_fit.json` and re-applied on every rebuild (`tools/models/build_person_test.ps1`).
@@ -138,3 +156,26 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   The game project stayed untouched. Open: KIT-58 (GitHub shows the licence as "Other" because of the notice above
   the GPL text in `LICENSE`); KIT-53 (tests on GitHub) is not part of epic 1. Not yet: the model browser (epic 2);
   saving straight into the game comes with KIT-34.
+- 2026-12-11: **epic 2 automated verification passed on `main`** (KIT-47, `1593d8e`, clean worktree, Blender 5.2.4,
+  Godot 4.7.2); the user's confirmation in Blender is pending. The automated checks cover the whole browser:
+  **Refresh library** reads the profile's folders, makes a preview picture for each of the 97 St. Operators models
+  (animation clips show their base model) and writes the **"Kittens" Asset Browser
+  library** with 97 assets under buildings (37), monsters (36), people (6) and weapons (18), each with its kind, its
+  picture and its `.glb` path. A warm refresh reuses every picture ("97 models, 0 new"); a new `.glb` appears on the
+  next refresh (checked in a temp copy of the game layout, never in the game). The open gestures are covered by the
+  tests: right-click "Open model", the panel's "Open selected model", and dragging a `.glb` into the 3D view.
+  `tests\run.ps1` passes all 18 files; `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known `person_test`
+  exception) and imports all 97 copies into Godot; the checks wrote only into temp folders, not into the game. The
+  clicks for the user to confirm (Refresh library, find a gun, open it) are in KIT-47. Open: the guide with screenshots
+  (KIT-63) is not part of this verification.
+- 2026-12-12: **epic 3 automated verification passed on `main`** (KIT-48, `273df1a`, clean worktree, Blender 5.2.4,
+  Godot 4.7.2); the user's confirmation in Blender is pending. The **Size** tool (KIT-24, panel box "Resize") shows a
+  model's width, height and length in cm and scales it on all axes, one axis, or to a real length in metres; the scale
+  goes into the mesh about the origin, so the grip stays put and the markers move with the model. Checked on two
+  St. Operators guns opened the way the browser opens them (`pistol_45`, `rifle_assault`): set 20 % longer and saved
+  to a temp folder, the reopened `.glb` has exactly the new length (25.9 cm, 100.4 cm), the muzzle moved by the same
+  factor and the grip stayed at the origin; the window shows the gun's `look.length` in `weapons.json` (0.216 m) and
+  the number to set, and writes it only when ticked – it was not ticked, and the game project stayed untouched.
+  `tests\run.ps1` passes all 19 files; `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known
+  `person_test` exception) and imports all 97 copies into Godot. No bugs found. Not built: resizing "with the mouse"
+  (goal of epic 3, not an acceptance criterion of KIT-24). The clicks for the user to confirm are in KIT-48.

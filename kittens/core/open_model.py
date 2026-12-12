@@ -16,7 +16,9 @@ project from the local settings; without a game project there is no source to fi
 The module also holds the **Open model** operator (KIT-55). It takes its file from Blender's file browser
 (``ImportHelper``), shows only ``.glb`` and ``.blend`` files and starts in the game project's model folder. The
 Kittens panel's button and F3 both reach the same ``invoke``; whatever the browser returns runs the plain
-:func:`open_model` above, unchanged.
+:func:`open_model` above, unchanged. Blender hands over the open folder, not a file, when the browser's button is
+used with no file picked: the operator then reports "Pick a .glb or .blend file" instead of letting that folder
+read as a missing model (KIT-60).
 
 Both paths load a file without its interface (``load_ui=False``): opening a model must not replace the Kittens
 workspace with the start-up file's or the source's own layout. The opened path is remembered on the scene so the
@@ -42,6 +44,8 @@ from .settings import Settings
 OPEN_MODEL_ID = "kittens.open_model"
 OPENED_MODEL_KEY = "kittens_opened_model"
 MODEL_FILTER = "*.glb;*.blend"  # what the file browser shows
+MODEL_SUFFIXES = (".glb", ".gltf", ".blend")  # what open_model() can open
+PICK_HINT = "Pick a .glb or .blend file"  # the browser returns its folder when no file was picked
 UNIT_SCALES = {"METERS": 1.0, "CENTIMETERS": 0.01, "MILLIMETERS": 0.001}
 
 # The UI registers here (``add_opened_callback``) instead of this module importing it: the panel's Save fields
@@ -210,11 +214,15 @@ def _remember_opened(path: Path) -> None:
 
 
 def _active_profile(settings: Settings):
-    """The profile the local settings name, or None when this machine names none."""
-    if settings is None or not settings.profile:
+    """The active profile (the game project's own first), or None when there is none to load.
+
+    No profile is not an error here: a plain ``.glb`` still opens in metres and +Y up. A broken profile does
+    raise, so a game's own profile is never skipped silently.
+    """
+    if settings is None:
         return None
     try:
-        return profiles_module.load(settings.profile)
+        return profiles_module.load_active(settings, required=False)
     except profiles_module.ProfileError as error:
         raise OpenModelError(str(error)) from error
 
@@ -271,7 +279,10 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
     if scale is None:
         raise OpenModelError(f"Unknown units '{units}'")
     _fresh_file()
-    result = bpy.ops.import_scene.gltf(filepath=str(path))
+    # After read_homefile inside an operator the context has no window, so the glTF reader's armature step
+    # (bpy.context.object) fails; give it the window and a 3D view of the kept interface.
+    with bpy.context.temp_override(**_view_context()):
+        result = bpy.ops.import_scene.gltf(filepath=str(path))
     if "FINISHED" not in result:
         raise OpenModelError(f"Blender could not import {path}")
     if scale != 1.0:
@@ -283,6 +294,19 @@ def _import_glb(path: Path, profile: Profile | None) -> None:
                 obj.scale = [value * scale for value in obj.scale]
     bpy.context.scene.unit_settings.system = "METRIC"
     bpy.context.view_layer.update()
+
+
+def _view_context(manager=None) -> dict:
+    """Window, screen, area and region of the first 3D view; just the window without one; empty without a window."""
+    manager = manager if manager is not None else bpy.context.window_manager
+    for window in getattr(manager, "windows", []):
+        screen = window.screen
+        for area in screen.areas if screen else []:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                return {"window": window, "screen": screen, "area": area, "region": region}
+    windows = list(getattr(manager, "windows", []))
+    return {"window": windows[0], "screen": windows[0].screen} if windows else {}
 
 
 def _fresh_file() -> None:
@@ -317,6 +341,11 @@ class KITTENS_OT_open_model(bpy.types.Operator, ImportHelper):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        picked = Path(self.filepath)
+        if picked.is_dir() or picked.suffix.lower() not in MODEL_SUFFIXES:
+            # The Open button returns the open folder when nothing was picked; that is not a missing model.
+            self.report({"ERROR"}, PICK_HINT)
+            return {"CANCELLED"}
         try:
             opened = open_model(self.filepath)
         except (OpenModelError, settings_module.SettingsError) as error:

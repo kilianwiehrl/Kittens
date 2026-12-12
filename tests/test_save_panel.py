@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402
 
 panel = importlib.import_module("kittens.ui.panel")
+profiles_module = importlib.import_module("kittens.core.profiles")
 settings_module = importlib.import_module("kittens.core.settings")
 
 SAVE_ID = panel.SAVE_PANEL_ID
@@ -182,11 +183,11 @@ def test_save_fields_initialize_immediately_when_a_glb_is_opened():
 
 def test_a_folder_inside_the_game_model_folders_is_refused():
     game = helpers.temp_dir() / "panel_game_folder_game"
-    model_folder = game / "game/modules/shooter/models/monsters"
+    model_folder = game / "game/example/models/monsters"
     model_folder.mkdir(parents=True)
     settings_file = helpers.temp_dir() / "panel_game_folder_settings.json"
     settings_file.write_text(
-        json.dumps({"game_project": str(game), "profile": "st_operators"}), encoding="utf-8"
+        json.dumps({"game_project": str(game), "profile": "example"}), encoding="utf-8"
     )
     old = os.environ.get(settings_module.ENV_VAR)
     os.environ[settings_module.ENV_VAR] = str(settings_file)
@@ -216,7 +217,7 @@ def test_a_folder_inside_the_game_model_folders_is_refused():
         assert not (model_folder / "sub").exists(), "a refused save must not create the folder"
 
         # A folder outside the game project that merely looks like the game's layout is allowed.
-        outside = helpers.temp_dir() / "panel_game_folder_out" / "game/modules/shooter/models/monsters"
+        outside = helpers.temp_dir() / "panel_game_folder_out" / "game/example/models/monsters"
         settings.folder = str(outside)
         settings.hand_edited = True
         result = bpy.ops.kittens.save_model_from_panel()
@@ -349,13 +350,14 @@ def test_save_operator_uses_panel_values_and_resets_the_checkbox():
 
 
 def test_protected_model_is_refused_until_the_checkbox_is_ticked():
+    profile = profiles_module.load("example")
     game = helpers.temp_dir() / "panel_protected_game"
-    protected = game / "tools/models/hand_edited.txt"
+    protected = game / profile.protected_list
     protected.parent.mkdir(parents=True)
     protected.write_text("panel_protected\n", encoding="utf-8")
     settings_file = helpers.temp_dir() / "panel_settings.json"
     settings_file.write_text(
-        json.dumps({"game_project": str(game), "profile": "st_operators"}), encoding="utf-8"
+        json.dumps({"game_project": str(game), "profile": profile.id}), encoding="utf-8"
     )
     old = os.environ.get(settings_module.ENV_VAR)
     os.environ[settings_module.ENV_VAR] = str(settings_file)
