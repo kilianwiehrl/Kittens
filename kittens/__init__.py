@@ -10,7 +10,7 @@ import importlib
 
 import bpy
 
-from .core import open_model, profiles, registry, save_model, settings
+from .core import open_model, profiles, registry, save_model, settings, hooks
 from .ui import browser_open, panel, workspace
 
 # Order matters: the registry finds the tools before the panel draws their sections.
