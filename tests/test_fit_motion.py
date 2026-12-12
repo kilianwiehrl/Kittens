@@ -6,6 +6,9 @@ The preview itself is tested with a stand-in game (a temp folder with two gun mo
 nothing depends on the real game or on another Blender. A hook that fails for one gun shows that a failure is
 reported and the unsaved fit stays. The panel test uses the shipped sample game and the ``example`` profile, the same
 way ``test_fit_stage.py`` does.
+
+The last tests use the shipped **St. Operators** profile and its own hook with a stand-in game script, so the hook's
+arguments for a fit copy (``--stage``, ``--gun``, ``--clips``) are checked without the real game.
 """
 
 import contextlib
@@ -25,6 +28,7 @@ import helpers  # noqa: E402
 
 helpers.kittens()
 fit_motion = importlib.import_module("kittens.tools.fit_motion")
+hooks = importlib.import_module("kittens.core.hooks")
 panel = importlib.import_module("kittens.ui.panel")
 profiles_module = importlib.import_module("kittens.core.profiles")
 registry = importlib.import_module("kittens.core.registry")
@@ -35,6 +39,22 @@ PISTOL = "game/example/models/weapons/training_pistol.glb"
 CUBE = Path(__file__).resolve().parent / "data" / "cube.glb"
 STAGE_NAME = "guns_fit.blend"
 GUN_MOVED = (5.0, 0.5, 1.4)  # where the tests move it without saving
+
+# A stand-in game's fit_motion hook: records the request, writes one picture, and fails for the gun "beta".
+# A stand-in game's tools/models/fit_motion.py: records its arguments and writes one picture (KIT-33 hook tests).
+GAME_SCRIPT = '''
+import json
+import os
+import sys
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+out = argv[argv.index("--out") + 1]
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "args.json"), "w", encoding="utf-8") as file:
+    json.dump(argv, file)
+with open(os.path.join(out, "motion_fit.png"), "wb") as file:
+    file.write(b"png")
+'''
 
 # A stand-in game's fit_motion hook: records the request, writes one picture, and fails for the gun "beta".
 MOTION_HOOK = '''
@@ -206,6 +226,25 @@ def _stand_in_game(name: str) -> Path:
         encoding="utf-8",
     )
     return game
+
+
+def _game_with_motion_script(name: str) -> Path:
+    """A temp game whose ``tools/models/fit_motion.py`` records its arguments and writes one picture."""
+    game = _folder(name)
+    scripts = game / "tools" / "models"
+    scripts.mkdir(parents=True)
+    (scripts / "fit_motion.py").write_text(textwrap.dedent(GAME_SCRIPT), encoding="utf-8")
+    return game
+
+
+def _recorded(out: Path) -> list:
+    """The arguments the stand-in game script got."""
+    return json.loads((out / "args.json").read_text(encoding="utf-8"))
+
+
+def _after(arguments: list, option: str):
+    """The value after ``option`` in a stand-in script's arguments, or None."""
+    return arguments[arguments.index(option) + 1] if option in arguments else None
 
 
 def _gun_location_in(blend: Path, object_name: str) -> Vector:
@@ -398,6 +437,85 @@ def test_a_failing_hook_is_reported_and_the_unsaved_fit_stays():
             assert (scene.objects["gun_beta"].location - Vector(mapped)).length < 1e-6, "the fit was lost"
         finally:
             kittens.unregister()
+
+
+def test_the_st_operators_hook_hands_the_fit_copy_and_the_clips_to_the_game():
+    game = _game_with_motion_script("hook_fit")
+    stage = _folder("hook_fit_stage") / STAGE_NAME
+    _small_stage(stage)
+    out = _folder("hook_fit_out")
+    result = hooks.fit_motion(
+        profiles_module.load("st_operators"),
+        ["alpha"],
+        settings=settings_module.Settings(game_project=str(game)),
+        out_dir=out,
+        stage=stage,
+        clips=["walking", "reloading"],
+    )
+    assert result.ok, f"{result.message}\n{result.log}"
+    arguments = _recorded(out)
+    assert arguments[0] == "--stage", arguments
+    assert _after(arguments, "--stage") == str(stage), arguments
+    assert _after(arguments, "--gun") == "alpha", arguments
+    assert _after(arguments, "--clips") == "walking,reloading", arguments
+    assert _after(arguments, "--out") == str(out), arguments
+    assert [path.name for path in result.outputs] == ["motion_fit.png"], result.outputs
+
+
+def test_the_st_operators_hook_still_sends_gear_pieces_without_a_stage():
+    game = _game_with_motion_script("hook_gear")
+    out = _folder("hook_gear_out")
+    result = hooks.fit_motion(
+        profiles_module.load("st_operators"),
+        ["tc_armor_medium", "rig_poncho"],
+        settings=settings_module.Settings(game_project=str(game)),
+        out_dir=out,
+    )
+    assert result.ok, f"{result.message}\n{result.log}"
+    arguments = _recorded(out)
+    assert arguments[:2] == ["tc_armor_medium", "rig_poncho"], arguments
+    assert "--stage" not in arguments and "--gun" not in arguments, arguments
+
+
+def test_the_st_operators_hook_refuses_a_stage_that_is_no_blend():
+    game = _game_with_motion_script("hook_bad_stage")
+    notes = _folder("hook_bad_stage_files") / "notes.txt"
+    notes.write_text("x", encoding="utf-8")
+    out = _folder("hook_bad_stage_out")
+    result = hooks.fit_motion(
+        profiles_module.load("st_operators"),
+        ["alpha"],
+        settings=settings_module.Settings(game_project=str(game)),
+        out_dir=out,
+        stage=notes,
+    )
+    assert result.status == hooks.REFUSED and ".blend" in result.message, result.message
+    assert not (out / "args.json").exists(), "the game script ran with a stage that is no .blend"
+
+
+def test_the_button_hands_the_fit_copy_to_the_game_script():
+    game = _game_with_motion_script("hook_button")
+    stage = _folder("hook_button_stage") / STAGE_NAME
+    _small_stage(stage)
+    bpy.ops.wm.open_mainfile(filepath=str(stage))
+    bpy.context.scene.objects["gun_alpha"].location = GUN_MOVED  # moved in the stage, not saved
+    out = _folder("hook_button_out")
+    opened = []
+    view = fit_motion.show_fit(
+        "alpha",
+        profiles_module.load("st_operators"),
+        settings_module.Settings(game_project=str(game)),
+        out_dir=out,
+        opener=_recorder(opened),
+    )
+    arguments = _recorded(out)
+    assert _after(arguments, "--stage") == str(view.stage), arguments
+    assert _after(arguments, "--gun") == "alpha", arguments
+    assert _after(arguments, "--clips") == "walking,reloading", arguments
+    assert [path.name for path in view.pictures] == ["motion_fit.png"], view.pictures
+    assert opened == [out / "motion_fit.png"], opened
+    assert (_gun_location_in(view.stage, "gun_alpha") - Vector(GUN_MOVED)).length < 1e-5, "the copy lacks the move"
+    assert bpy.data.filepath == str(stage), "the open file was replaced or saved"
 
 
 if __name__ == "__main__":
