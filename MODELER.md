@@ -168,3 +168,14 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   exception) and imports all 97 copies into Godot; the checks wrote only into temp folders, not into the game. The
   clicks for the user to confirm (Refresh library, find a gun, open it) are in KIT-47. Open: the guide with screenshots
   (KIT-63) is not part of this verification.
+- 2026-12-12: **epic 3 automated verification passed on `main`** (KIT-48, `273df1a`, clean worktree, Blender 5.2.4,
+  Godot 4.7.2); the user's confirmation in Blender is pending. The **Size** tool (KIT-24, panel box "Resize") shows a
+  model's width, height and length in cm and scales it on all axes, one axis, or to a real length in metres; the scale
+  goes into the mesh about the origin, so the grip stays put and the markers move with the model. Checked on two
+  St. Operators guns opened the way the browser opens them (`pistol_45`, `rifle_assault`): set 20 % longer and saved
+  to a temp folder, the reopened `.glb` has exactly the new length (25.9 cm, 100.4 cm), the muzzle moved by the same
+  factor and the grip stayed at the origin; the window shows the gun's `look.length` in `weapons.json` (0.216 m) and
+  the number to set, and writes it only when ticked – it was not ticked, and the game project stayed untouched.
+  `tests\run.ps1` passes all 19 files; `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known
+  `person_test` exception) and imports all 97 copies into Godot. No bugs found. Not built: resizing "with the mouse"
+  (goal of epic 3, not an acceptance criterion of KIT-24). The clicks for the user to confirm are in KIT-48.
