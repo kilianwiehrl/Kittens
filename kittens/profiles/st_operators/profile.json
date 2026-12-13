@@ -35,6 +35,7 @@
   "hooks": {
     "fit_stage": "hooks.py",
     "fit_motion": "hooks.py",
-    "fit_apply": "hooks.py"
+    "fit_apply": "hooks.py",
+    "person_save": "hooks.py"
   }
 }
