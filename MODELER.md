@@ -46,6 +46,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-13 | **After Save into game the open stage is the new start** (KIT-67). The game's apply moves a saved gun's origin to its new grip and stores that place as `fit_start` – but only in the copy Kittens hands it, so the open stage kept the old start and every further click applied the same move again. After a save that moved a gun, Kittens reads the gun's `fit_start` back from the applied copy and moves the open gun's origin there the same way: the mesh moves back by the same amount and the gun's children (the markers) keep their place, so nothing the user sees moves and the hands keep holding the markers; the drag parts store this as the fit Reset returns to. A second click without a move then changes nothing, and a further move is saved as only that move. The core reads the start from the copy instead of redoing the game's grip rule, so it stays game-neutral; a profile whose apply stores no `fit_start` leaves the stage as it was. The stage file on disk is still written only when the user saves it. |
 | 2026-12-13 | **A head is the head and face shape on the same MPFB body** (KIT-69): no separate head mesh, so there is no neck seam and the skeleton is unchanged. |
 | 2026-12-13 | Hair is **trimmed for good** to fit under the tightest helmet the person wears, not hidden per helmet, because hiding would need a game change (KIT-71). |
+| 2026-12-13 | **A person goes into the game through the profile hook `person_save`** (KIT-74), with the same rules as the fit hooks (no hook: "not supported", a broken hook: "failed", never an exception). The **Save person into game** button (panel box "Person") asks the hook first without `save` – it writes nothing and lists the files – and shows them; on OK it writes a `.blend` copy of the open file (unsaved changes included, the open file stays as it is) and calls the hook with `save=True`. The person's model name is the model Kittens opened, else the open `.blend`. The hook writes the editable source, the `.glb` and a **choices record** (head, hair, beard, skin, eyebrow; null = none) the game's rebuild can read, because the rebuild makes the person anew from MPFB and would otherwise drop what the user chose. The export runs in a background Blender into a temp folder with the game read-only; only a finished export is copied into the game. |
 
 ## Public repository rules
 
@@ -99,7 +100,7 @@ machine path (`load` refuses one).
 | `markers` | no | Role -> empty name, e.g. `{"muzzle": "Muzzle"}` |
 | `item_length` | no | Where the game keeps a gun's length: `{"file": "<data file>", "id": "{name}", "key": "look.length"}` – the item whose `"id"` matches, the dotted key inside it; the file may have `//` comments. The Size tool shows the number and writes it only when the user ticks it |
 | `protected_list` | no | File listing hand-edited models never to overwrite |
-| `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one. Fit hooks (KIT-31): `fit_stage`, `fit_motion`, `fit_apply` – the file defines a function of that name taking the core's `FitRequest` and returning its `HookResult` (`kittens/core/hooks.py`) |
+| `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one. Fit hooks (KIT-31): `fit_stage`, `fit_motion`, `fit_apply`; person hook (KIT-74): `person_save` – the file defines a function of that name taking the core's `FitRequest` and returning its `HookResult` (`kittens/core/hooks.py`) |
 
 `format` says which Kittens a profile needs: `1` is the current format, a missing field counts as 1, and a higher
 number is refused with "this profile needs a newer Kittens". A game's own profile may name `hooks`, but its scripts
@@ -136,6 +137,14 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
 - **People:** MPFB (MakeHuman) body with the Mixamo skeleton (`mixamorig:*`), `--match-rig` T-pose; clips retarget in
   the game (`game/scripts/Battle/ClipRetarget.cs`). Gear goes on by slot via `tools/models/fit_gear.py`; fixes are
   stored in `tools/models/gear_fit.json` and re-applied on every rebuild (`tools/models/build_person_test.ps1`).
+- **Saving a person** (hook `person_save`, KIT-74, only when the user saves): the person's source goes to
+  `tools/models/blend/<name>.blend` (the `source_rules`; pictures packed), its `.glb` to the people model folder
+  where it already is (else the first `game/modules/<module>/models/people/`, `shooter` first), exported like
+  `fit_gear.py` exports a person (+Y up, modifiers applied, skins, no animations, WEBP pictures), and its choices
+  into `tools/models/person_choices.json` – `{"<name>": {"beard", "eyebrow", "hair", "head", "skin"}}`, each an
+  MPFB asset name (`head`: a Kittens head preset id) or null, other people's entries kept. The game does not read
+  that file yet: `build_person_test.ps1` / `fit_gear.py` must re-apply it (see KIT-74). A saved `person_test` has a
+  source, so its `base.source` exception in `check/exceptions.txt` then matches nothing (listed as unused).
 - **Existing fit tools to build on:** `tools/models/fit_stage.py` / `fit_apply.py` (fitting stages in
   `tools/models/fit/*.blend`), `fit_axes.py`, `fit_motion.py`, `tools/fit.ps1` (guide: `tools/FIT_GUIDE.md`).
   The profile's fit hooks (`kittens/profiles/st_operators/hooks.py`, KIT-31) call them as they are:

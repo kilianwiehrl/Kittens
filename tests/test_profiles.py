@@ -315,7 +315,8 @@ def test_st_operators_profile_ships_and_follows_the_contract():
     assert profile.markers == {"muzzle": "Muzzle", "grip": "Grip", "support": "Support", "magazine": "Magazine"}
     assert profile.protected_list == "tools/models/hand_edited.txt"
     # KIT-31: the fit hooks are the built-in hooks.py next to profile.json; it calls the game's own fit scripts.
-    assert profile.hooks == {name: "hooks.py" for name in ("fit_stage", "fit_motion", "fit_apply")}
+    # KIT-74: the same file saves a person into the game.
+    assert profile.hooks == {name: "hooks.py" for name in ("fit_stage", "fit_motion", "fit_apply", "person_save")}
     assert profile.format == 1
     assert profile.source == profiles.PROFILES_DIR / "st_operators" / profiles.PROFILE_FILE
     assert (profile.from_game, profile.origin) == (False, "built-in")
