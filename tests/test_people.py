@@ -5,6 +5,10 @@ MPFB itself is not needed for these tests. A small stand-in module with the two 
 (``HumanService.add_mhclo_asset`` / ``set_character_skin``, ``LocationService.get_user_data``) goes into
 ``sys.modules`` where MPFB would be (``_fake_mpfb``), and the assets are a throw-away folder layout in this test's
 temp folder. The tests that must see "MPFB not installed" hide every MPFB name instead (``_no_mpfb``).
+
+MPFB 2 registers its markers (object type, asset source, skin source) as RNA properties of ``bpy.types.Object``;
+in Blender 5 ``obj.get()`` does not see those. The stand-in registers and writes them the same way
+(``_register_mpfb_properties``, ``_mark``), so the tests read what a person made by MPFB carries.
 """
 
 import contextlib
@@ -25,6 +29,21 @@ person_previews = importlib.import_module("kittens.core.person_previews")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FAKE_PACKAGE = "bl_ext.user_default.mpfb"
 FAKE_NAMES = ("bl_ext", "bl_ext.user_default", FAKE_PACKAGE, f"{FAKE_PACKAGE}.services")
+MPFB_PROPERTIES = (people.OBJECT_TYPE_PROP, people.ASSET_SOURCE_PROP, people.SKIN_PROP)
+
+
+def _register_mpfb_properties():
+    """Register MPFB's markers on every object the way MPFB 2 does (RNA string properties, not ID properties)."""
+    for name in MPFB_PROPERTIES:
+        setattr(bpy.types.Object, name, bpy.props.StringProperty(name=name, default=""))
+
+
+def _mark(obj, name, value):
+    """Write one of MPFB's markers the way MPFB does: through the registered property."""
+    setattr(obj, name, value)
+
+
+_register_mpfb_properties()
 
 
 @contextlib.contextmanager
@@ -44,8 +63,8 @@ def _fake_mpfb(data_dir):
             name = Path(mhclo_file).stem
             obj = bpy.data.objects.new(f"{basemesh.name}.{name}", bpy.data.meshes.new(f"{basemesh.name}.{name}"))
             bpy.context.scene.collection.objects.link(obj)
-            obj[people.OBJECT_TYPE_PROP] = asset_type
-            obj[people.ASSET_SOURCE_PROP] = f"{Path(mhclo_file).parent.name}/{Path(mhclo_file).name}"
+            _mark(obj, people.OBJECT_TYPE_PROP, asset_type)
+            _mark(obj, people.ASSET_SOURCE_PROP, f"{Path(mhclo_file).parent.name}/{Path(mhclo_file).name}")
             obj.parent = basemesh
             modifier = obj.modifiers.new("Armature", "ARMATURE")
             modifier.object = basemesh.parent
@@ -54,7 +73,7 @@ def _fake_mpfb(data_dir):
         @staticmethod
         def set_character_skin(mhmat_file, basemesh, skin_type="ENHANCED_SSS"):
             """What MPFB does: replace the body's material and remember which .mhmat it came from."""
-            basemesh[people.SKIN_PROP] = f"{Path(mhmat_file).parent.name}/{Path(mhmat_file).name}"
+            _mark(basemesh, people.SKIN_PROP, f"{Path(mhmat_file).parent.name}/{Path(mhmat_file).name}")
             basemesh.data.materials.clear()
             basemesh.data.materials.append(bpy.data.materials.new(f"{basemesh.name}.body"))
 
@@ -124,12 +143,12 @@ def _person(assets=(("hair", "short01"),), skin="middleage_caucasian_male"):
 
     body = bpy.data.objects.new("Body", bpy.data.meshes.new("Body"))
     bpy.context.scene.collection.objects.link(body)
-    body[people.OBJECT_TYPE_PROP] = "Basemesh"
+    _mark(body, people.OBJECT_TYPE_PROP, "Basemesh")
     body.vertex_groups.new(name="body")
     body.parent = rig
     body.modifiers.new("Armature", "ARMATURE").object = rig
     if skin:
-        body[people.SKIN_PROP] = f"{skin}/{skin}.mhmat"
+        _mark(body, people.SKIN_PROP, f"{skin}/{skin}.mhmat")
     for kind, name in assets:
         _worn_asset(body, rig, kind, name)
     return body, rig
@@ -139,8 +158,8 @@ def _worn_asset(body, rig, kind, name):
     """One asset object as MPFB leaves it in the file: named after the basemesh, with MPFB's props and the rig."""
     obj = bpy.data.objects.new(f"{body.name}.{name}", bpy.data.meshes.new(f"{body.name}.{name}"))
     bpy.context.scene.collection.objects.link(obj)
-    obj[people.OBJECT_TYPE_PROP] = people.MPFB_OBJECT_TYPES[kind]
-    obj[people.ASSET_SOURCE_PROP] = f"{name}/{name}{people.FOLDERS[kind][1]}"
+    _mark(obj, people.OBJECT_TYPE_PROP, people.MPFB_OBJECT_TYPES[kind])
+    _mark(obj, people.ASSET_SOURCE_PROP, f"{name}/{name}{people.FOLDERS[kind][1]}")
     obj.parent = body
     obj.modifiers.new("Armature", "ARMATURE").object = rig
     return obj
@@ -181,6 +200,50 @@ def test_find_person_returns_body_armature_and_assets():
     assert person.names("skin") == ["middleage_caucasian_male"], person.names("skin")
     assert person.current("hair") == "short01"
     assert person.names("head") == [], "the head preset comes with KIT-69, not from an asset"
+
+
+def test_find_person_and_swap_see_what_mpfb_registered():
+    """A person as MPFB 2 makes it: its markers are RNA properties that ``obj.get`` does not see in Blender 5."""
+    body, rig = _person(
+        assets=(("hair", "afro01"), ("beard", "rehmanpolanski_beard_viking"), ("eyebrow", "eyebrow001")),
+        skin="blindsaypatten_uniform_skin_texture",
+    )
+    hair = bpy.data.objects["Body.afro01"]
+    assert hair.get(people.OBJECT_TYPE_PROP) is None, "the stand-in must keep MPFB's markers out of obj.get"
+    assert body.get(people.SKIN_PROP) is None, "the stand-in must keep MPFB's markers out of obj.get"
+    person, message = people.find_person()
+    assert person is not None, message
+    assert person.names("hair") == ["afro01"], person.names("hair")
+    assert person.names("beard") == ["rehmanpolanski_beard_viking"], person.names("beard")
+    assert person.names("eyebrow") == ["eyebrow001"], person.names("eyebrow")
+    assert person.names("skin") == ["blindsaypatten_uniform_skin_texture"], person.names("skin")
+
+    data = _mpfb_folder("swap_registered", hair=("afro01", "short02"), clothes=("wdg_scruffy_beard",))
+    before = _bones(rig)
+    with _fake_mpfb(data):
+        people.swap_asset(person, "hair", "short02")
+        people.swap_asset(person, "beard", "wdg_scruffy_beard")
+    names = sorted(obj.name for obj in _meshes(body))
+    assert names == ["Body.eyebrow001", "Body.short02", "Body.wdg_scruffy_beard"], "old assets must go: " + str(names)
+    assert _bones(rig) == before, "the swap changed the skeleton"
+
+
+def test_find_person_reads_markers_kept_as_id_properties():
+    """An MPFB 1.x file, or MPFB not enabled, keeps the markers as plain ID properties; they are read too."""
+    body, rig = _person(assets=(), skin="")
+    body[people.SKIN_PROP] = "skin01/skin01.mhmat"
+    old = bpy.data.objects.new("Body.short01", bpy.data.meshes.new("Body.short01"))
+    bpy.context.scene.collection.objects.link(old)
+    old[people.OBJECT_TYPE_ALIAS] = "Hair"
+    old[people.ASSET_SOURCE_PROP] = "short01/short01.mhclo"
+    old.parent = body
+    person, message = people.find_person()
+    assert person is not None, message
+    assert person.names("hair") == ["short01"], person.names("hair")
+    assert person.names("skin") == ["skin01"], person.names("skin")
+    with _no_mpfb():
+        people.swap_asset(person, "skin", None)
+    assert body.get(people.SKIN_PROP) is None, "taking the skin off must clear the ID property record too"
 
 
 def test_find_person_without_a_person_returns_a_message():
@@ -375,11 +438,14 @@ def test_swap_skin_puts_the_new_skin_on_the_body():
     with _fake_mpfb(data):
         assert people.swap_asset(person, "skin", "skin02") is body
         assert [material.name for material in body.data.materials] == ["Body.body"], body.data.materials
-        assert body.get(people.SKIN_PROP).endswith("skin02/skin02.mhmat"), body.get(people.SKIN_PROP)
+        skin = getattr(body, people.SKIN_PROP)
+        assert skin.endswith("skin02/skin02.mhmat"), skin
         people.swap_asset(person, "skin", "skin03")
-        assert body.get(people.SKIN_PROP).endswith("skin03/skin03.mhmat"), body.get(people.SKIN_PROP)
+        skin = getattr(body, people.SKIN_PROP)
+        assert skin.endswith("skin03/skin03.mhmat"), skin
         people.swap_asset(person, "skin", None)
     assert not body.data.materials, [material.name for material in body.data.materials]
+    assert getattr(body, people.SKIN_PROP) == "", getattr(body, people.SKIN_PROP)
     assert body.get(people.SKIN_PROP) is None, body.get(people.SKIN_PROP)
 
     person, message = people.find_person()

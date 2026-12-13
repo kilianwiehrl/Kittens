@@ -24,6 +24,11 @@ The choice of each kind – and the head preset, which KIT-69 builds – is writ
 (``kittens_person_choices``, a JSON string), so it is saved with the ``.blend`` and read back after a reload. The
 skin is also recorded the way MPFB records it (``MPFB_HUM_material_source``), so an MPFB panel shows the same skin.
 
+MPFB 2 registers its markers (``MPFB_GEN_object_type``, ``MPFB_GEN_asset_source``, ``MPFB_HUM_material_source``) as
+RNA properties of ``bpy.types.Object``. Since Blender 5.0 those are stored apart from the ID properties, so
+``obj.get()`` does not see them; they are read with ``getattr`` and written with ``setattr`` (:func:`_prop`,
+:func:`_set_prop`). Files from MPFB 1.x or without MPFB enabled keep them as plain ID properties, which are read too.
+
 Nothing is read into the repository: assets are read where MPFB installed them.
 """
 
@@ -348,12 +353,44 @@ def _object_type(obj) -> str:
 
 
 def _prop(obj, name: str) -> str:
-    """One of the object's custom properties as text ("" when it has none or it is not text)."""
+    """One of the object's properties as text ("" when it has none or it is not text).
+
+    A property MPFB registered on ``bpy.types.Object`` is read with ``getattr`` (``obj.get`` does not see it in
+    Blender 5); an ID property of the same name – an MPFB 1.x file, or MPFB not enabled – is the fallback.
+    """
+    if _is_rna(obj, name):
+        value = getattr(obj, name, "")
+        if isinstance(value, str) and value:
+            return value
     try:
         value = obj.get(name)
     except (AttributeError, TypeError):
         return ""
     return value if isinstance(value, str) else ""
+
+
+def _set_prop(obj, name: str, value: str) -> None:
+    """Write a property where MPFB reads it: the registered RNA property when there is one, else an ID property."""
+    if _is_rna(obj, name):
+        setattr(obj, name, value)
+    else:
+        obj[name] = value
+
+
+def _clear_prop(obj, name: str) -> None:
+    """Empty a property in both places it can be: the registered RNA property and an ID property."""
+    if _is_rna(obj, name):
+        setattr(obj, name, "")
+    if name in obj.keys():
+        del obj[name]
+
+
+def _is_rna(obj, name: str) -> bool:
+    """True when ``name`` is a registered (RNA) property of the object's type, as MPFB 2 registers its own."""
+    try:
+        return name in obj.bl_rna.properties
+    except (AttributeError, TypeError):
+        return False
 
 
 # ---- MPFB assets --------------------------------------------------------------------------------------------
@@ -507,7 +544,7 @@ def _swap_skin(person: Person, name: str | None) -> bpy.types.Object | None:
     except Exception as error:  # noqa: BLE001 – a broken .mhmat is the asset's problem; say which
         raise PeopleError(f"MPFB cannot put the skin '{asset.name}' on the person: {error}") from error
     if not _prop(person.body, SKIN_PROP):
-        person.body[SKIN_PROP] = f"{asset.name}/{asset.path.name}"
+        _set_prop(person.body, SKIN_PROP, f"{asset.name}/{asset.path.name}")
     store_choice(person, "skin", asset.name)
     return person.body
 
@@ -523,7 +560,4 @@ def _remove_skin(person: Person) -> None:
     ]
     for index in reversed(indices):
         body.data.materials.pop(index=index)
-    try:
-        del body[SKIN_PROP]
-    except KeyError:
-        pass  # no skin was recorded (the material was already gone, or someone cleared the record)
+    _clear_prop(body, SKIN_PROP)  # MPFB's record, wherever it is kept; nothing to do when none was recorded
