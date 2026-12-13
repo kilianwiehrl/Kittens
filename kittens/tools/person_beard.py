@@ -11,10 +11,15 @@ the choice on the body. MPFB files beards and moustaches under ``clothes`` and t
 by the bodyparts pack's own record or by a word of their name (``beard``, ``moustache``, ``viking_beard`` …). One box
 holds both, so a moustache replaces a beard and the other way round: a person wears one piece of facial hair.
 
-MPFB fits and weights the mesh, so the facial hair moves with the ``mixamorig:Head`` bone; the Mixamo skeleton has
-no jaw bone, so "moves with the jaw" means the head (decision 2026-12-13). The choice is saved with the ``.blend``;
-after a reload the box shows the same facial hair, and its tile is drawn pressed (the tile of the "None" choice
-when the person has none).
+MPFB fits and weights the mesh, and its weights can leave a part of a long beard on the neck. The Mixamo skeleton
+has no jaw bone, so "moves with the jaw" means the head (decision 2026-12-13), and :func:`put_on_facial_hair` makes
+that exact: every vertex of the new piece goes on the person's ``mixamorig:Head`` bone with weight 1, and its other
+groups are removed. A beard is a mesh of its own, so nothing tears at the neck, and the facial hair turns with the
+head (within 1 mm after a 30 degree turn). A rig without that bone keeps MPFB's weights; the armature is never
+changed.
+
+The choice is saved with the ``.blend``; after a reload the box shows the same facial hair, and its tile is drawn
+pressed (the tile of the "None" choice when the person has none).
 
 The button the panel draws under the grid is :data:`NAME` ("Refresh facial hair list"). It reads MPFB's folder
 again, so a beard installed while Blender runs appears on the next click.
@@ -40,6 +45,7 @@ from ..core import people as people_module
 from ..core import person_previews
 
 KIND = "beard"  # ``core/people.py`` files a moustache as facial hair too
+HEAD_BONE = "mixamorig:Head"  # the bone the facial hair is put on, so it turns with the head
 NAME = "Refresh facial hair list"
 SECTION = "Facial hair"
 BL_IDNAME = "kittens.person_beard"  # a grid tile: put this facial hair on, or take it off
@@ -50,11 +56,40 @@ COLUMNS = 4  # tiles per row: four small pictures fit the side panel
 HOW_TO_WIDTH = 30  # characters per line for a message in the box (the sidebar's narrow width)
 PACK_HINT = "Beards and moustaches come with MPFB's bodyparts pack; install it from MPFB's asset library."
 HOW_TO = (
-    "Click a picture to put that beard or moustache on the person; the old one goes away. None takes it off. "
-    "Refresh facial hair list reads MPFB's folder again."
+    "Click a picture to put that beard or moustache on the person; the old one goes away and the new one turns "
+    "with the head. None takes it off. Refresh facial hair list reads MPFB's folder again."
 )
 
 _cache: dict[tuple, tuple] = {}  # MPFB's data folder and its message -> (AssetList, icons, problems)
+
+
+def put_on_facial_hair(person, name: str | None) -> bpy.types.Object | None:
+    """Put the facial hair ``name`` on the person (None takes it off); returns the new mesh.
+
+    :func:`core.people.swap_asset` makes the piece with MPFB, removes the old one and records the choice; this
+    function then puts every vertex of the new mesh on the person's ``mixamorig:Head`` bone (see
+    :func:`_put_on_head`). A failure of MPFB is a :class:`core.people.PeopleError`, as before.
+    """
+    added = people_module.swap_asset(person, KIND, name)
+    if added is not None and added.type == "MESH":
+        _put_on_head(person.armature, added)
+    return added
+
+
+def _put_on_head(armature, obj) -> bool:
+    """Weight every vertex of ``obj`` to the armature's Head bone and remove its other groups.
+
+    MPFB's weights leave the lowest strands of a beard on the neck; the head bone turns, the neck bone does not, so
+    such a beard would lag behind the chin (up to tens of millimetres after a 30 degree turn). A beard is a mesh of
+    its own, so putting all of it on the head tears nothing. False, and the weights left as MPFB made them, when the
+    armature has no Head bone (a rig that is not Mixamo's).
+    """
+    if armature is None or HEAD_BONE not in armature.data.bones:
+        return False
+    obj.vertex_groups.clear()
+    group = obj.vertex_groups.new(name=HEAD_BONE)
+    group.add(list(range(len(obj.data.vertices))), 1.0, "REPLACE")
+    return True
 
 
 def list_facial_hair():
@@ -155,7 +190,7 @@ class KITTENS_OT_person_beard(bpy.types.Operator):
             self.report({"ERROR"}, message)
             return {"CANCELLED"}
         try:
-            people_module.swap_asset(person, KIND, self.facial_hair or None)
+            put_on_facial_hair(person, self.facial_hair or None)
         except people_module.PeopleError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}

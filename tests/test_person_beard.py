@@ -8,12 +8,12 @@ MPFB itself is not needed for these tests. A small stand-in module with the two 
 properties of ``bpy.types.Object``; Blender 5 does not show those in ``obj.get()``, so the stand-in registers them
 too (``_register_mpfb_properties``).
 
-A beard grows on the chin and the cheeks, which are part of the skull: MPFB weights those vertices fully to
-``mixamorig:Head`` (no jaw bone exists in the Mixamo skeleton, decision 2026-12-13). The stand-in gives the fitted
-beard that weighting and hands it back unbound, so the test of criterion 3 checks the object the add-on produced -
-bound to the person's armature by ``core/people.py``'s ``_bind`` - and compares every vertex with the Head bone's
-own transform after a 30 degree turn, within 1 mm. Kittens never re-weights an asset: a long beard whose lowest
-strands MPFB leaves on the neck follows the way MPFB weighted it (the same decision as KIT-70's hair).
+MPFB weights a fitted beard to several bones: the chin and the cheeks mostly to ``mixamorig:Head``, and a long
+beard's lowest strands partly to ``mixamorig:Neck`` (there is no jaw bone in the Mixamo skeleton, decision
+2026-12-13). The stand-in gives those weights and hands the mesh back unbound; the tool then puts every vertex of
+the new beard on ``mixamorig:Head`` (a beard is a mesh of its own, so nothing tears at the neck). The test of
+criterion 3 checks that weighting and the result: the beard is bound to the person's armature and every vertex stays
+within 1 mm of where the Head bone carries it after a 30 degree turn.
 """
 
 import contextlib
@@ -48,6 +48,9 @@ BEARD_VERTICES = (
     (0.035, -0.075, 0.43),
     (0.0, -0.08, 0.405),
 )
+# MPFB's Head share of those vertices: 1.0 at the chin and the cheeks, 0.45 at the lowest strand (like the real
+# weighting measured on hair in KIT-70's verification); the rest follows mixamorig:Neck.
+HEAD_SHARES = (1.0, 1.0, 0.85, 0.85, 0.45)
 
 
 def _register_mpfb_properties():
@@ -77,7 +80,7 @@ def _fake_mpfb(data_dir):
     class HumanService:
         @staticmethod
         def add_mhclo_asset(mhclo_file, basemesh, asset_type="Clothes", subdiv_levels=1, material_type="MAKESKIN"):
-            """A fitted beard as MPFB makes it: named after the basemesh, weighted to the head, not bound."""
+            """A fitted beard as MPFB makes it: named after the basemesh, weighted to head and neck, not bound."""
             name = Path(mhclo_file).stem
             mesh = bpy.data.meshes.new(f"{basemesh.name}.{name}")
             mesh.from_pydata(BEARD_VERTICES, [], [])
@@ -86,7 +89,11 @@ def _fake_mpfb(data_dir):
             _mark(obj, people.OBJECT_TYPE_PROP, asset_type)
             _mark(obj, people.ASSET_SOURCE_PROP, f"{Path(mhclo_file).parent.name}/{Path(mhclo_file).name}")
             head = obj.vertex_groups.new(name=HEAD_BONE)
-            head.add(list(range(len(BEARD_VERTICES))), 1.0, "REPLACE")
+            neck = obj.vertex_groups.new(name=NECK_BONE)
+            for index, share in enumerate(HEAD_SHARES):
+                head.add([index], share, "REPLACE")
+                if share < 1.0:
+                    neck.add([index], 1.0 - share, "REPLACE")
             obj.parent = basemesh
             # Unbound: the add-on binds the new asset to the person's armature (``core/people.py``'s ``_bind``),
             # so the test of criterion 3 sees that the add-on did it, not the stand-in.
@@ -359,12 +366,12 @@ def test_clicking_a_picture_puts_that_facial_hair_on_the_person_and_removes_the_
 
 
 def test_the_beard_follows_the_head_bone():
-    """Criterion 3: turning mixamorig:Head 30 degrees carries every beard vertex within 1 mm.
+    """Criterion 3: a 30 degree Head turn carries every beard vertex within 1 mm.
 
-    The stand-in gives the chin and cheeks the weighting MPFB gives them: all on ``mixamorig:Head`` (no jaw bone
-    exists). The test checks the object the add-on produced - bound to the person's armature, weighted to the head -
-    against the Head bone's own transform, and fails if the turn moved the beard less than 10 mm (an unbound mesh
-    would not move at all).
+    MPFB can leave a part of a beard on the neck (the stand-in gives that: 1.0 on Head at the chin, 0.45 at the
+    lowest strand). The tool puts every vertex of the new beard on ``mixamorig:Head``, so the test checks that
+    weight and the result; an unbound mesh would not move at all, and MPFB's own mixed weights would be up to 23 mm
+    off.
     """
     data = _mpfb_folder("follow", clothes=("beard01", "goatee01"))
     _person(assets=(("beard", "beard01"),))
@@ -377,12 +384,14 @@ def test_the_beard_follows_the_head_bone():
     new = bpy.data.objects["Body.goatee01"]
     bound = [mod for mod in new.modifiers if mod.type == "ARMATURE" and mod.object is rig]
     assert bound, "the new facial hair is not bound to the person's armature"
-    head_group = new.vertex_groups.get(HEAD_BONE)
-    assert head_group is not None, "the new facial hair has no mixamorig:Head vertex group"
+    assert [group.name for group in new.vertex_groups] == [HEAD_BONE], (
+        f"the facial hair must follow the head only: {[group.name for group in new.vertex_groups]}"
+    )
+    head_group = new.vertex_groups[HEAD_BONE]
     assert all(
-        any(weight.group == head_group.index and weight.weight > 0.0 for weight in vertex.groups)
+        len(vertex.groups) == 1 and vertex.groups[0].group == head_group.index and vertex.groups[0].weight == 1.0
         for vertex in new.data.vertices
-    ), "a beard vertex has no weight on mixamorig:Head"
+    ), "a beard vertex is not fully on mixamorig:Head"
 
     before = [new.matrix_world @ vertex.co for vertex in new.data.vertices]
     head = rig.pose.bones[HEAD_BONE]
