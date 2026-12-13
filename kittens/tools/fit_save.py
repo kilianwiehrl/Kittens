@@ -1,0 +1,464 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tool "Save into game" (KIT-34): one button puts the gun fit into the game.
+
+The panel's **Fit in hands** box gets the saving step after "Show on person" (KIT-32) and "Show walking / reloading"
+(KIT-33). It writes the fit into the game the one way the game already knows:
+
+1. the gun is the one in the Gun list (``kittens_fit_gun``, ``tools/fit_pick.py``); with no list value the tool takes
+   the stage's only visible gun, so a stage opened from disk works too;
+2. **it asks first**: the button opens a small window that names every file Kittens is about to write, with the
+   gun's source, its ``.glb``, its icon and the protected list; cancelling writes nothing;
+3. a **copy** of the current file goes into a temp folder (``save_as_mainfile(copy=True)``), so the gun move that is
+   not saved yet is in it while the open file, the stage on disk and the game stay as they are until the apply;
+4. the copy goes to the profile's **``fit_apply``** hook (KIT-31) with ``save=True`` – the same path as the game's
+   own ``apply_fits`` script: it shifts the gun's source so the grip is at the origin, sets ``Support``, saves the
+   source, writes the ``.glb`` and the icon, puts the gun into ``hand_edited.txt`` so the build scripts leave it
+   alone, and writes ``weapons.json`` when the gun was scaled;
+5. afterwards **Godot imports the game project once** (``settings.godot``, ``--headless --path <game> --import``), so
+   the game sees the new files. Without a Godot path the fit is still saved and the button says what is missing.
+
+A profile without a ``fit_apply`` hook (the shipped ``example``) says so with the core's own message, and no copy is
+written. Dragging the gun and its markers is KIT-35.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+
+import bpy
+
+from ..core import hooks as hooks_module
+from ..core import open_model as open_model_module
+from ..core import profiles as profiles_module
+from ..core import save_model as save_model_module
+from ..core import settings as settings_module
+
+NAME = "Save into game"
+SECTION = "Fit in hands"
+BL_IDNAME = "kittens.fit_save"
+HOOK = "fit_apply"
+GUN_PROPERTY = "kittens_fit_gun"  # the Gun list of tools/fit_pick.py; all fit tools share this scene property
+PICK_GUN = "(pick a gun)"
+NO_GUN = "(no gun)"
+STAGE_COPY = "fit_save.blend"  # the fit copy the hook applies, in the temp folder
+DIALOG_WIDTH = 620  # pixels; wide enough for a game path on one line
+LINE_WIDTH = 76  # characters per line of the confirming window
+GODOT_TIMEOUT = 600  # seconds; a cold Godot start plus the game's files is far below this
+GODOT_DONE = "Godot imported the game project."
+HOW_TO = (
+    "Move the gun into place in the stage (Show on person), then click: Kittens asks first, then writes the gun's "
+    "source, its model and its icon into the game and adds it to hand_edited.txt. Godot imports it afterwards."
+)
+
+
+class FitSaveError(Exception):
+    """The fit cannot be saved; the message says what is missing or wrong."""
+
+
+@dataclass(frozen=True)
+class SavePlan:
+    """What saving one gun would write: the gun, the stage it is fitted in, the files and the lines the dialog shows."""
+
+    gun: str
+    stage: Path | None
+    files: tuple[Path, ...]
+    lines: tuple[str, ...]
+
+
+@dataclass
+class SaveResult:
+    """What one save did: the fit copy the hook read, its result, the game's own lines and the Godot note."""
+
+    gun: str
+    stage: Path
+    copy: Path
+    hook: object  # hooks.HookResult of the apply
+    changed: tuple[str, ...]
+    godot: str
+    files: tuple[Path, ...]
+
+    @property
+    def imported(self) -> bool:
+        """Whether Godot imported the game project after the save."""
+        return self.godot == GODOT_DONE
+
+    def summary(self) -> str:
+        """The line the button reports: what was written, and whether Godot imported it."""
+        text = f"Saved the fit of '{self.gun}' into the game"
+        if self.changed:
+            text += ": " + "; ".join(self.changed[:4])
+        return f"{text}. {self.godot}"
+
+
+def active_setup():
+    """Return ``(profile, settings, problem)`` for the active project; a missing or broken setup gives a reason.
+
+    The same lookup as the other fit tools, written out here so a tool file stays a plug-in that needs no other tool.
+    """
+    try:
+        settings = settings_module.load()
+    except settings_module.SettingsError as error:
+        return None, None, str(error)
+    try:
+        profile = profiles_module.load_active(settings, required=False)
+    except profiles_module.ProfileError as error:
+        return None, settings, str(error)
+    if profile is None:
+        return None, settings, 'No profile is active: set "game_project" and "profile" in modeler.local.json.'
+    return profile, settings, ""
+
+
+# --- the gun whose fit is saved ------------------------------------------------------------------------------------
+
+
+def stage_gun(scene, name: str):
+    """The stage's gun for the model ``name``: the object ``gun_<name>``, else the one whose ``fit_gun`` is it."""
+    gun = scene.objects.get(f"gun_{name}")
+    if gun is not None:
+        return gun
+    return next((obj for obj in scene.objects if obj.get("fit_gun") == name), None)
+
+
+def stage_guns(scene) -> list:
+    """The guns of the open fitting stage: ``gun_<name>`` objects and objects with a ``fit_gun`` property."""
+    return [obj for obj in scene.objects if stage_gun_name(obj)]
+
+
+def stage_gun_name(obj) -> str:
+    """The model name of a stage gun object, or ``""`` for any other object."""
+    name = obj.get("fit_gun")
+    if name:
+        return str(name)
+    return obj.name[4:] if obj.name.startswith("gun_") else ""
+
+
+def current_gun(scene=None):
+    """Return ``(name, object, problem)``: the gun whose fit the button saves, or why there is none.
+
+    The Gun list decides when it has a value. Without one (a stage opened from disk) the stage's only visible gun is
+    used. Several visible guns need the list, and a file that is no fitting stage is named as such.
+    """
+    scene = scene if scene is not None else bpy.context.scene
+    chosen = getattr(scene, GUN_PROPERTY, "") if hasattr(scene, GUN_PROPERTY) else ""
+    if chosen and chosen not in (PICK_GUN, NO_GUN):
+        gun = stage_gun(scene, chosen)
+        if gun is not None:
+            return chosen, gun, ""
+        return "", None, f"'{chosen}' is not a gun of this file. Open a gun with Show on person first."
+    guns = [gun for gun in stage_guns(scene) if _visible(gun)]
+    if len(guns) == 1:
+        return stage_gun_name(guns[0]), guns[0], ""
+    if not stage_guns(scene):
+        return "", None, "This file is no fitting stage. Open a gun with Show on person first."
+    if not guns:
+        return "", None, "All guns of this stage are hidden. Show one with Show on person first."
+    return "", None, "This stage has several guns. Pick one in the Gun list first."
+
+
+def _visible(obj) -> bool:
+    """Whether ``obj`` shows in the viewport (the stage hides the guns the user did not choose)."""
+    try:
+        return not obj.hide_get() and not obj.hide_viewport
+    except RuntimeError:  # not in a view layer (a library object): the flag is all there is
+        return not obj.hide_viewport
+
+
+# --- what saving would write ---------------------------------------------------------------------------------------
+
+
+def find_model(gun: str, profile, settings) -> Path | None:
+    """The gun's ``.glb`` in the profile's model folders, or None when the game has no model of that name."""
+    game = settings.game_project_path
+    if game is None or profile is None:
+        return None
+    wanted = f"{gun}.glb".casefold()
+    for pattern in profile.model_folders:
+        for folder in sorted(game.glob(pattern)):
+            if not folder.is_dir():
+                continue
+            candidate = next((file for file in folder.glob("*.glb") if file.name.casefold() == wanted), None)
+            if candidate is not None:
+                return candidate
+    return None
+
+
+def plan_files(gun: str, profile, settings, stage=None) -> SavePlan:
+    """Return the plan for saving ``gun``: every file Kittens will write and the lines the dialog shows.
+
+    The paths come from the profile, never from this file: the gun's ``.glb`` from the model folders, its source from
+    ``source_rules``, its icon from ``icon_folder``, the protected list from ``protected_list`` and the item data from
+    ``item_length``. Raises :class:`FitSaveError` when the game has no model or no source for the gun, because the
+    game's own ``fit_apply.py`` cannot apply a fit then.
+    """
+    game = settings.game_project_path if settings is not None else None
+    if game is None:
+        raise FitSaveError('No game project is set: set "game_project" in modeler.local.json.')
+    model = find_model(gun, profile, settings)
+    if model is None:
+        raise FitSaveError(f"The game has no model '{gun}.glb' in the profile's model folders.")
+    source = open_model_module.find_source(model, profile, settings)
+    if source is None:
+        raise FitSaveError(
+            f"The game has no source .blend for '{gun}', so its fit cannot be saved: the game's fit_apply.py "
+            "needs it beside the model."
+        )
+    parts = open_model_module.model_parts(model, profile, game)
+    icon = Path(game) / _filled(profile.icon_folder, {**parts, "id": parts["name"]}) if profile.icon_folder else None
+    hand_edited = Path(game) / profile.protected_list if profile.protected_list else None
+    length_file = _item_length_file(profile, game)
+    files = tuple(path for path in (source, model, icon, hand_edited, length_file) if path is not None)
+
+    lines = [f"Save the fit of '{gun}' into the game?", "Kittens writes these files in the game project:"]
+    lines.append(f"- {_relative(source, game)} (the gun's source)")
+    lines.append(f"- {_relative(model, game)} (the model the game loads)")
+    if icon is not None:
+        lines.append(f"- {_relative(icon, game)} (its picture)")
+    if hand_edited is not None:
+        state = "already listed" if _is_listed(gun, profile, settings) else "the gun is added"
+        lines.append(f"- {_relative(hand_edited, game)} ({state})")
+    if length_file is not None:
+        lines.append(f"- {_relative(length_file, game)} (its length, only when you scaled the gun)")
+    if (getattr(settings, "godot", "") or "").strip():
+        lines.append("Then Godot imports the game project once.")
+    else:
+        lines.append('Then Godot imports the game project; it needs "godot" in modeler.local.json.')
+    return SavePlan(gun=gun, stage=Path(stage) if stage else None, files=files, lines=tuple(lines))
+
+
+def _filled(pattern: str, parts: dict[str, str]) -> str:
+    """``icon_folder`` with its ``{name}`` / ``{module}`` / ``{kind}`` / ``{id}`` placeholders filled in."""
+    text = pattern
+    for key, value in parts.items():
+        text = text.replace("{" + key + "}", str(value or ""))
+    return text
+
+
+def _relative(path, game) -> str:
+    """``path`` below the game project, with forward slashes; the whole path when it is outside."""
+    try:
+        return Path(path).resolve().relative_to(Path(game).resolve()).as_posix()
+    except (OSError, ValueError):
+        return Path(path).as_posix()
+
+
+def _item_length_file(profile, game) -> Path | None:
+    """The game data file that holds a gun's length (the profile's ``item_length``), or None."""
+    entry = (getattr(profile, "extra", None) or {}).get("item_length") if profile is not None else None
+    if not isinstance(entry, dict):
+        return None
+    file = entry.get("file")
+    if not isinstance(file, str) or not file.strip():
+        return None
+    return Path(game) / file.strip().replace("\\", "/")
+
+
+def _is_listed(gun: str, profile, settings) -> bool:
+    """Whether the gun is already on the profile's protected list (then saving does not add it again)."""
+    try:
+        return save_model_module.is_protected(gun, profile, settings)
+    except save_model_module.SaveError:
+        return False  # an unreadable list is reported by the save itself, not by the plan
+
+
+# --- saving -------------------------------------------------------------------------------------------------------
+
+
+def save_fit_copy(out_dir) -> Path:
+    """Write the current file, unsaved gun move included, as a ``.blend`` copy into ``out_dir`` and return its path.
+
+    ``copy=True`` leaves the open file as it is, so the user's stage file stays as it was; the copy is what the hook
+    applies, so a gun moved but not saved is in it.
+    """
+    copy = Path(out_dir) / STAGE_COPY
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+    if "FINISHED" not in (result or {}) or not copy.is_file():
+        raise FitSaveError(f"Blender cannot write the fit copy {copy}.")
+    return copy
+
+
+def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) -> SaveResult:
+    """Save the fit of ``gun`` into the game through the profile's ``fit_apply`` hook, then let Godot import it.
+
+    Raises :class:`FitSaveError` with the hook's own message when the profile cannot apply a fit or the hook fails;
+    then nothing in the game changed. ``out_dir`` is the temp folder for the fit copy (a new one when None).
+    ``importer`` replaces :func:`godot_import` (the tests pass a recorder).
+    """
+    stage = Path(bpy.data.filepath) if bpy.data.filepath else None
+    if stage is None:
+        raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")
+    plan = plan_files(gun, profile, settings, stage)
+    if not hooks_module.supported(profile, HOOK):
+        # Ask the core for its message, so a profile without the hook says why in the core's own words.
+        raise FitSaveError(hooks_module.fit_apply(profile, stage, settings=settings, save=True).message)
+    out = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="kittens_fit_save_"))
+    out.mkdir(parents=True, exist_ok=True)
+    copy = save_fit_copy(out)
+    result = hooks_module.fit_apply(profile, copy, settings=settings, save=True, out_dir=out)
+    if not result.ok:
+        raise FitSaveError(result.message)
+    return SaveResult(
+        gun=gun,
+        stage=stage,
+        copy=copy,
+        hook=result,
+        changed=changed_lines(result),
+        godot=_godot_note(settings, settings.game_project_path, importer),
+        files=plan.files,
+    )
+
+
+def changed_lines(result) -> tuple[str, ...]:
+    """The game's own lines about what it changed (``GUN …``, ``LENGTH …``), from the hook's log.
+
+    The ``WROTE`` lines name the files with their whole paths, which the confirming window already named; they stay
+    out of the short report the button shows.
+    """
+    prefixes = ("GUN", "PIECE", "LENGTH", "NOTHING MOVED")
+    return tuple(
+        line.strip()
+        for line in (getattr(result, "log", "") or "").splitlines()
+        if line.startswith(prefixes)
+    )
+
+
+def _godot_note(settings, game, importer=None) -> str:
+    """Ask Godot to import the game project; a missing or broken Godot is a note, not a failed save."""
+    try:
+        return (importer or godot_import)(settings, game)
+    except FitSaveError as error:
+        return str(error)
+
+
+def godot_command(settings, game) -> list[str]:
+    """The command that imports the game project in the Godot console named by the settings.
+
+    Raises :class:`FitSaveError` when the settings name no Godot, or no game project to import.
+    """
+    godot = (getattr(settings, "godot", "") or "").strip()
+    if not godot:
+        raise FitSaveError('Godot was not started: set "godot" in modeler.local.json and save again.')
+    if game is None:
+        raise FitSaveError("Godot was not started: no game project is set.")
+    return [godot, "--headless", "--path", str(game), "--import"]
+
+
+def godot_import(settings, game, runner=None) -> str:
+    """Import the game project with Godot and return a short note for the user.
+
+    Godot exits with 0 even when an import fails, so this only says that the import ran; a broken file is the game's
+    own log to report. ``runner`` replaces :func:`subprocess.run` (the tests pass a recorder), and a Godot that is
+    missing, cannot start or does not finish gives a note instead of an exception: the fit is already saved.
+    """
+    try:
+        command = godot_command(settings, game)
+    except FitSaveError as error:
+        return str(error)  # the fit is saved; a Godot that is not set up is a note, not a lost save
+    run = runner or subprocess.run
+    try:
+        finished = run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GODOT_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return f"Godot did not finish the import within {GODOT_TIMEOUT} s; open the game in Godot once."
+    except OSError as error:
+        return f"Godot could not be started: {error}. Open the game in Godot once."
+    if finished.returncode != 0:
+        return f"Godot's import ended with exit code {finished.returncode}; open the game in Godot once."
+    return GODOT_DONE
+
+
+# --- the button and its confirming window -------------------------------------------------------------------------
+
+
+def current_plan(scene=None):
+    """Return the plan for the gun the button would save, or raise :class:`FitSaveError` with what is missing."""
+    profile, settings, problem = active_setup()
+    if problem:
+        raise FitSaveError(problem)
+    gun, _gun_object, problem = current_gun(scene if scene is not None else bpy.context.scene)
+    if problem:
+        raise FitSaveError(problem)
+    stage = Path(bpy.data.filepath) if bpy.data.filepath else None
+    if stage is None:
+        raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")
+    return plan_files(gun, profile, settings, stage)
+
+
+def draw_confirm(layout, plan) -> None:
+    """Draw the confirming window: what is saved, and every file the save writes (the operator's ``draw``)."""
+    if plan is None:
+        layout.label(text="Kittens cannot read this fit.", icon="ERROR")
+        return
+    for index, line in enumerate(plan.lines):
+        icon = "QUESTION" if index == 0 else "NONE"
+        for wrapped in textwrap.wrap(line, width=LINE_WIDTH) or [line]:
+            layout.label(text=wrapped, icon=icon)
+            icon = "NONE"
+
+
+class KITTENS_OT_fit_save(bpy.types.Operator):
+    """Save the fitted gun into the game"""
+
+    bl_idname = BL_IDNAME
+    bl_label = NAME
+    bl_description = "Ask, then write the fitted gun's source, model and icon into the game and let Godot import it"
+    bl_options = {"REGISTER"}
+
+    def invoke(self, context, event):
+        """Ask first: a window names every file the save writes; cancelling writes nothing."""
+        try:
+            self._plan = current_plan(context.scene)
+        except FitSaveError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(self, width=DIALOG_WIDTH)
+
+    def draw(self, context):
+        """The confirming window's text: the plan the invoke made."""
+        draw_confirm(self.layout, getattr(self, "_plan", None))
+
+    def execute(self, context):
+        """The OK of the confirming window (and a call from a script): save the fit, then the Godot import."""
+        profile, settings, problem = active_setup()
+        if problem:
+            self.report({"ERROR"}, problem)
+            return {"CANCELLED"}
+        gun_name, _gun, problem = current_gun(context.scene)
+        if problem:
+            self.report({"WARNING"}, problem)  # the wrong file is not an error, it is a hint
+            return {"CANCELLED"}
+        try:
+            result = save_into_game(gun_name, profile, settings)
+        except FitSaveError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        self.report({"INFO"} if result.imported else {"WARNING"}, result.summary())
+        return {"FINISHED"}
+
+
+TOOL = {
+    "name": NAME,
+    "section": SECTION,
+    "operator": KITTENS_OT_fit_save,
+    "how_to": HOW_TO,
+}
+
+
+def register():
+    """Nothing of its own: the gun list's property belongs to tools/fit_pick.py."""
+
+
+def unregister():
+    """Nothing of its own: the gun list's property belongs to tools/fit_pick.py."""
