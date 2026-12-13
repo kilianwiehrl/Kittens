@@ -20,6 +20,7 @@ import contextlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402
 
 helpers.kittens()
+fit_drag = importlib.import_module("kittens.tools.fit_drag")
 fit_pick = importlib.import_module("kittens.tools.fit_pick")
 fit_save = importlib.import_module("kittens.tools.fit_save")
 hooks = importlib.import_module("kittens.core.hooks")
@@ -295,6 +297,60 @@ def _hide_beta(scene) -> None:
     beta.hide_viewport = True
 
 
+def _hands_on_alpha(scene):
+    """Give gun alpha a Grip marker and a person's right arm that holds it, linked as Drag into place links it.
+
+    The arm is built like a Mixamo arm (upper arm, forearm and a hand connected to it), and the hand follows the
+    marker through the tool's own :func:`fit_drag.link_hand`; the gun and the marker get their saved fit as
+    :func:`fit_drag.prepare` gives it. Returns ``(rig, grip, constraint)``.
+    """
+    gun = scene.objects["gun_alpha"]
+    grip = bpy.data.objects.new("Grip", None)
+    grip.empty_display_size = 0.03
+    scene.collection.objects.link(grip)
+    grip.parent = gun
+    grip.location = (0.0, 0.0, -0.05)
+    armature = bpy.data.armatures.new("rig_alpha")
+    rig = bpy.data.objects.new("rig_alpha", armature)
+    scene.collection.objects.link(rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    bones = armature.edit_bones
+    shoulder = gun.location + Vector((-0.45, 0.0, 0.25))
+    elbow = gun.location + Vector((-0.25, 0.0, 0.05))
+    wrist = gun.location + Vector((-0.08, 0.0, -0.05))
+    upper = bones.new("mixamorig:RightArm")
+    upper.head, upper.tail = shoulder, elbow
+    fore = bones.new("mixamorig:RightForeArm")
+    fore.head, fore.tail = elbow, wrist
+    fore.parent, fore.use_connect = upper, True
+    hand = bones.new("mixamorig:RightHand")
+    hand.head, hand.tail = wrist, wrist + Vector((0.08, 0.0, 0.0))
+    hand.parent, hand.use_connect = fore, True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    constraint = fit_drag.link_hand(scene, rig, rig.pose.bones["mixamorig:RightHand"], grip)
+    for part in (gun, grip):
+        part[fit_drag.DRAG_KEY] = 1
+    fit_drag.remember([gun, grip])
+    bpy.context.view_layer.update()
+    return rig, grip, constraint
+
+
+@contextlib.contextmanager
+def _mute_states_at_save(record: list):
+    """Record, while a file is written, whether each hand-follow constraint of the open scene was muted."""
+
+    def note(*_args):
+        record.append([item.mute for item in fit_drag.follow_constraints(bpy.context.scene)])
+
+    bpy.app.handlers.save_pre.append(note)
+    try:
+        yield record
+    finally:
+        bpy.app.handlers.save_pre.remove(note)
+
+
 def _hidden(scene) -> list[str]:
     """The names of the scene's hidden objects (``hide_viewport`` or the view layer's ``hide_set``)."""
     names = []
@@ -345,9 +401,9 @@ def _stage_gun_names(stage: Path) -> list[str]:
     return sorted(name[4:] for name in names if name.startswith("gun_"))
 
 
-def _temp_game(real_game: Path, gun_name: str) -> Path:
+def _temp_game(real_game: Path, gun_name: str, name: str = "save_real_game") -> Path:
     """A temp game with only what the real apply needs for one gun: its scripts, the source and the output folders."""
-    temp = _folder("save_real_game")
+    temp = _folder(name)
     scripts = temp / "tools" / "models"
     (scripts / "blend").mkdir(parents=True)
     for name in ("fit_apply.py", "build_guns.py", "bake_blend.py", "gunkit.py", "guns.py"):
@@ -514,6 +570,82 @@ def test_the_copy_hides_nothing_and_the_stage_keeps_its_hidden_guns():
     assert set(flags.values()) == {False}, sorted(name for name, hidden in flags.items() if hidden)
     assert "gun_beta" in _hidden(scene), "the open stage lost its hidden gun"
     assert (scene.objects["gun_alpha"].location - Vector(MOVED)).length < 1e-6, "the unsaved fit was lost"
+
+
+def test_the_copy_lets_the_hands_go_and_the_stage_keeps_them_following():
+    """KIT-66: the game reads the grip off the fists, so they must not follow the markers in the fit copy."""
+    _open_stage("save_hands")
+    scene = bpy.context.scene
+    _rig, _grip, constraint = _hands_on_alpha(scene)
+    scene.objects["gun_alpha"].location.z += 0.03
+    bpy.context.view_layer.update()
+    assert not constraint.mute, "the hand must follow before the save"
+
+    with _mute_states_at_save([]) as record:
+        fit_save.save_fit_copy(_folder("save_hands_out"))
+
+    assert record == [[True]], f"the copy was written with the hands following: {record}"
+    assert not constraint.mute, "the open stage stopped its hand following the marker"
+    assert constraint.target is not None and constraint.target.name == fit_drag.REACH_PREFIX + "Grip", constraint.target
+
+
+def test_a_hand_muted_by_the_user_stays_muted():
+    """Only the constraints that were acting are let go and taken back: a muted one is the user's choice."""
+    _open_stage("save_hands_muted")
+    _rig, _grip, constraint = _hands_on_alpha(bpy.context.scene)
+    constraint.mute = True
+    with fit_drag.hands_let_go() as muted:
+        assert muted == 0, muted
+    assert constraint.mute, "the user's mute was taken back"
+
+
+def test_a_grip_marker_moved_on_its_own_is_refused():
+    """MODELER.md Decisions (KIT-66): a fit is made by moving the gun; a Grip dragged alone would be lost silently."""
+    game = _stand_in_game("save_marker")
+    _open_stage("save_marker")
+    scene = bpy.context.scene
+    _hide_beta(scene)
+    _rig, grip, _constraint = _hands_on_alpha(scene)
+    profile = profiles_module.load("st_operators")
+    settings = settings_module.Settings(game_project=str(game), profile="st_operators")
+
+    scene.objects["gun_alpha"].location.z += 0.03  # the gun moved, its markers with it: a fit
+    bpy.context.view_layer.update()
+    assert fit_save.moved_markers(scene, GUN, profile) == [], "a gun move is no marker move"
+
+    grip.location.z += 0.02  # the Grip alone
+    bpy.context.view_layer.update()
+    assert fit_save.moved_markers(scene, GUN, profile) == ["Grip"], fit_save.moved_markers(scene, GUN, profile)
+    before = _snapshot(game)
+    try:
+        fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_marker_out"))
+    except fit_save.FitSaveError as error:
+        assert "Grip" in str(error) and "moving the gun" in str(error), error
+    else:
+        raise AssertionError("a Grip moved on its own was saved")
+    assert _snapshot(game) == before, "the refused save wrote into the game"
+
+    fit_drag.reset(scene)  # the hint's way out: back to the saved fit, then move the gun
+    assert fit_save.moved_markers(scene, GUN, profile) == [], "Reset left the Grip moved"
+
+
+def test_a_copy_does_not_move_the_fit_reset_returns_to():
+    """Blender runs save_post for a copy too; only a save of the stage itself is the new saved fit."""
+    _open_stage("save_baseline")
+    scene = bpy.context.scene
+    _rig, _grip, _constraint = _hands_on_alpha(scene)
+    gun = scene.objects["gun_alpha"]
+    saved = fit_drag.saved_fit(gun).copy()
+    fit_drag.register()
+    try:
+        gun.location.z += 0.03
+        bpy.context.view_layer.update()
+        fit_save.save_fit_copy(_folder("save_baseline_out"))
+        assert fit_drag._same(fit_drag.saved_fit(gun), saved), "the fit copy moved the saved fit"
+        bpy.ops.wm.save_mainfile()
+        assert fit_drag._same(fit_drag.saved_fit(gun), gun.matrix_basis), "saving the stage kept the old fit"
+    finally:
+        fit_drag.unregister()
 
 
 def test_the_game_gets_the_source_model_and_icon_then_godot_imports():
@@ -868,6 +1000,58 @@ def test_the_real_stage_saves_only_the_moved_gun():
     )
     assert any(line.startswith(f"GUN {gun_name}") for line in result.changed), result.changed
     assert imported and imported[0][1] == temp, "Godot must be asked after the apply"
+    assert _git_status(game) == status_before, "the real game changed"
+
+
+def test_the_real_stage_saves_a_gun_moved_after_drag_into_place():
+    """KIT-66 on the real stage: after Drag into place, a gun moved 3 cm is saved with a grip about 3 cm away.
+
+    The hands follow the markers in the open stage, but the copy lets them go, so the real ``fit_apply.py`` reads the
+    fist where the stage's pose has it and the gun 3 cm off it.
+    """
+    local = _local()
+    game = local.game_project_path
+    if game is None or not (game / "tools" / "models" / "fit_stage.py").is_file():
+        helpers.skip("no St. Operators game project in modeler.local.json")
+    profile = profiles_module.load("st_operators")
+    built = hooks.fit_stage(profile, "guns", settings=local, out_dir=_folder("drag_real_stage"))
+    if not built.ok:
+        if "No such file" in built.log and "person" in built.log.lower():
+            helpers.skip("the game's test person .blend is not on this machine")
+        assert built.ok, f"{built.message}\n{built.log}"
+    stage = built.outputs[0]
+    with_source = [
+        name
+        for name in _stage_gun_names(stage)
+        if (game / "tools" / "models" / "blend" / f"{name}.blend").is_file()
+    ]
+    if not with_source:
+        helpers.skip("no gun of the stage has its source .blend on this machine")
+    gun_name = "pistol_45" if "pistol_45" in with_source else with_source[0]
+
+    glb = game / "game" / "modules" / "shooter" / "models" / "weapons" / f"{gun_name}.glb"
+    if not glb.is_file():
+        helpers.skip(f"the game has no {glb.name} to read the markers from")
+    view = fit_pick.show_stage(stage, gun_name, profile, glb)  # with the gun's markers, as Show on person opens it
+    scene = bpy.context.scene
+    setup = fit_drag.prepare(view.gun, profile, scene)
+    assert setup.hands, "Drag into place linked no hand; this test would prove nothing"
+    view.gun.location.z += 0.03  # up 3 cm; the markers and the hands come with it
+    bpy.context.view_layer.update()
+
+    temp = _temp_game(game, gun_name, "drag_real_game")
+    status_before = _git_status(game)
+    settings = settings_module.Settings(game_project=str(temp), profile="st_operators")
+    result = fit_save.save_into_game(
+        gun_name, profile, settings, out_dir=_folder("drag_real_out"), importer=lambda *_args: fit_save.GODOT_DONE
+    )
+    assert result.moved, result.changed
+    line = next((line for line in result.changed if line.startswith(f"GUN {gun_name}")), "")
+    match = re.search(r"grip moved by \(([^)]*)\)", line)
+    assert match, result.changed
+    grip = Vector([float(value) for value in match.group(1).split(",")])
+    assert 0.025 < grip.length < 0.035, f"the grip moved {grip.length * 1000:.1f} mm, not about 30 mm: {line}"
+    assert all(not item.mute for item in fit_drag.follow_constraints(scene)), "the open stage let its hands go"
     assert _git_status(game) == status_before, "the real game changed"
 
 
