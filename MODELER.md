@@ -195,3 +195,30 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   `tests\run.ps1` passes all 19 files; `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known
   `person_test` exception) and imports all 97 copies into Godot. No bugs found. Not built: resizing "with the mouse"
   (goal of epic 3, not an acceptance criterion of KIT-24). The clicks for the user to confirm are in KIT-48.
+- 2026-12-13: **epic 4 verification on `main` found one bug** (KIT-49, `97ba6d4`, clean worktree, Blender 5.2.4,
+  Godot 4.7.2); the epic is not done until **KIT-66** is fixed. `tests\run.ps1` passes all 24 files (351 tests, none
+  skipped); `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known `person_test` exception) and imports
+  all 97 copies into Godot. End to end on a **copy** of St. Operators (the game itself stayed untouched): the Gun
+  list shows the game's 18 guns; **Show on person** opens `pistol_45` in the fitting stage (171 other objects
+  hidden, its markers added); **Show walking / reloading** writes `motion_pistol_45.png`; **Save into game** names
+  every file first, writes only that gun's source, `.glb` and icon, and Godot imports the game afterwards. The game's
+  own `tools/fit.ps1` path (list, draw, preview a fix, apply it, Godot import) still works the same after a Kittens
+  save. **The bug:** after **Drag into place** the right hand follows the Grip marker, so a gun moved 3 cm is saved
+  with "grip moved by 0" and the people showcase shows the old grip. The game reads the grip off the fist in the gun's
+  frame, and the fit copy keeps the hand's IK. The same move without the tool saves a 3 cm grip change, which the
+  showcase (aim) shows. Dragging only the Grip marker saves nothing ("NOTHING MOVED"). Noticed in the game, not
+  Kittens: its compiled C# was older than `weapons.json` (the showcase stops on `frag_grenade` until it is built
+  again). The split of epics 5 and 6 waits for KIT-66.
+- 2026-12-13: **epic 4 verification passed on `main` after KIT-66 and KIT-67** (KIT-49, `62b146d`, clean worktree,
+  Blender 5.2.4, Godot 4.7.2); the user's confirmation in Blender is pending. `tests\run.ps1` passes all 24 files
+  (359 tests, none skipped); `check.ps1 -Godot` passes 97 of 97 models (1713 checks, the known `person_test`
+  exception) and imports all 97 copies into Godot. End to end on a **copy** of St. Operators (the game itself stayed
+  untouched, `git status` the same before and after): **Show on person** opens `pistol_45` (171 other objects
+  hidden, markers Muzzle, Grip, Magazine); **Drag into place** links one hand; the gun goes 3 cm up; **Show walking /
+  reloading** writes `motion_pistol_45.png`; **Save into game** names the five files first and saves "grip moved by
+  (-0.005, -0.0, -0.03)" – the KIT-66 bug is gone – and the open stage keeps its hands following; Godot imports the
+  game. A **second save without a move** says "NOTHING MOVED" (KIT-67). In the copy only `pistol_45`'s source,
+  `.glb` and icon changed (plus Godot's own `.import` files). The people showcase (`--state=aim --hands
+  --weapon=9`) shows the pistol about 3 cm higher in the fist than before the save. The game's own `tools/fit.ps1`
+  steps (list, draw, preview `up=1`, apply, Godot import) still work after the Kittens save. Noticed in the game, not
+  Kittens: its compiled C# must be built again (`dotnet build` in `game/`) before the showcase runs.
