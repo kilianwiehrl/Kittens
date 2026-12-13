@@ -4,7 +4,8 @@
 The pictures are made here, from nothing but Blender: a plain head (a shaped sphere with a nose, on a neck) on a
 two-bone stand-in skeleton with an MPFB adult's Head bone. Every preset of ``heads.json`` is put on it with the same
 change the Head tool makes (``kittens/tools/person_head.py``), and the head is rendered from the front and from the
-side, next to each other, with Blender's Workbench engine. No game or MPFB file is used.
+side, next to each other, with Cycles on the CPU. No game or MPFB file is used, and no graphics card is needed:
+the tests run this script on GitHub's machines, which have none (Workbench and EEVEE cannot render there).
 
 Run it from the repository folder after a preset changed (PowerShell)::
 
@@ -16,6 +17,7 @@ Run it from the repository folder after a preset changed (PowerShell)::
 from __future__ import annotations
 
 import math
+import struct
 import sys
 from pathlib import Path
 
@@ -31,6 +33,8 @@ if str(REPO) not in sys.path:
 from kittens.tools import person_head  # noqa: E402
 
 SIZE = 128  # pixels, square
+SAMPLES = 16  # Cycles samples: enough for a small picture, quick on the CPU
+SKIN = (0.82, 0.68, 0.58, 1.0)
 HEAD_START = Vector((0.0, -0.023, 1.545))  # where an MPFB adult's Head bone starts (metres)
 HEAD_LENGTH = 0.206
 NECK_START = Vector((0.0, -0.015, 1.40))
@@ -95,8 +99,13 @@ def _head_mesh():
 
 def _stage(target):
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = SAMPLES
+    scene.cycles.use_denoising = False
+    scene.cycles.seed = 0  # the same noise each run: the pictures stay the same
     scene.render.resolution_x = scene.render.resolution_y = SIZE
+    scene.render.resolution_percentage = 100
     scene.render.film_transparent = True
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
@@ -104,12 +113,16 @@ def _stage(target):
     for name in dir(scene.render):  # no file name, date or camera in the PNG: the pictures stay the same each run
         if name.startswith("use_stamp_") and isinstance(getattr(scene.render, name), bool):
             setattr(scene.render, name, False)
-    shading = scene.display.shading
-    shading.light = "STUDIO"
-    shading.color_type = "SINGLE"
-    shading.single_color = (0.82, 0.68, 0.58)
-    shading.show_cavity = True
-    shading.show_shadows = False
+    _skin(target)
+    _sun(scene, "heads_key", energy=4.0, angle=0.6, rotation=(0.9, 0.2, 0.7))
+    _sun(scene, "heads_fill", energy=1.5, angle=1.0, rotation=(-0.6, 0.4, -2.2))
+    world = bpy.data.worlds.new("heads_world")
+    scene.world = world
+    if world.node_tree is None:
+        world.use_nodes = True
+    background = world.node_tree.nodes["Background"]
+    background.inputs[0].default_value = (0.8, 0.8, 0.8, 1.0)
+    background.inputs[1].default_value = 0.35
     scene.display_settings.display_device = "sRGB"
     scene.view_settings.view_transform = "Standard"
 
@@ -126,6 +139,37 @@ def _stage(target):
     camera.location = Vector((0.13, -2.0, 1.585))
     camera.rotation_euler = (math.radians(90.0), 0.0, 0.0)  # looks along +Y: at the face
     scene.camera = camera
+
+
+def _skin(target) -> None:
+    material = bpy.data.materials.new("heads_skin")
+    if material.node_tree is None:
+        material.use_nodes = True
+    material.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = SKIN
+    material.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.6
+    target.data.materials.append(material)
+
+
+def _sun(scene, name: str, energy: float, angle: float, rotation) -> None:
+    data = bpy.data.lights.new(name, "SUN")
+    data.energy = energy
+    data.angle = angle
+    light = bpy.data.objects.new(name, data)
+    light.rotation_euler = rotation
+    scene.collection.objects.link(light)
+
+
+def _strip_text(path: Path) -> None:
+    """Drop the PNG's text chunks: Cycles writes its render times there, which change on every run."""
+    data = path.read_bytes()
+    kept, i = [data[:8]], 8
+    while i < len(data):
+        (length,) = struct.unpack(">I", data[i : i + 4])
+        chunk = data[i : i + 12 + length]
+        if chunk[4:8] not in (b"tEXt", b"iTXt", b"zTXt"):
+            kept.append(chunk)
+        i += 12 + length
+    path.write_bytes(b"".join(kept))
 
 
 def _shape(model, frame, rest, preset) -> None:
@@ -147,8 +191,10 @@ def main() -> None:
     presets = person_head.load_presets()
     for preset in presets:
         _shape(model, frame, rest, preset)
-        bpy.context.scene.render.filepath = str(out / f"{preset.id}.png")
+        picture = out / f"{preset.id}.png"
+        bpy.context.scene.render.filepath = str(picture)
         bpy.ops.render.render(write_still=True)
+        _strip_text(picture)
         print("WROTE", f"{preset.id}.png")
     print(f"HEAD PICTURES {len(presets)} written")
 
