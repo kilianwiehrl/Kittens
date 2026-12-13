@@ -25,14 +25,18 @@ The tool keeps its marks on the objects as properties: ``kittens_fit_drag`` (1: 
 ``kittens_fit_barrel`` (the barrel's axis on the gun whose roll is locked) and ``kittens_fit_saved`` (the fit Reset
 returns to, 16 numbers of its matrix). They travel with the stage file, so a reopened stage can be reset at once.
 The hands' IK aims at empties named ``Kittens reach <marker>``, which the stage keeps with them. Saving the fit into
-the game is KIT-34.
+the game is KIT-34. The game reads a fit off the fists, so a copy of the stage written for the game is written with
+the hands let go (:func:`hands_let_go`, KIT-66): the fists stay where the stage's own pose has them, and a gun moved
+against them is a new grip. A copy is no save of the stage: Reset keeps the fit of the stage file.
 """
 
 from __future__ import annotations
 
 import math
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import bpy
 from mathutils import Matrix, Vector
@@ -562,11 +566,58 @@ def keep_top_up(*_args) -> None:
         _busy = False
 
 
-def _on_saved(*_args) -> None:
-    """After the file is saved, the fit on disk is the one Reset returns to."""
+def _on_saved(filepath="", *_args) -> None:
+    """After the file is saved, the fit on disk is the one Reset returns to.
+
+    Blender runs ``save_post`` for a copy too (``save_as_mainfile(copy=True)``, which Save into game and Show walking
+    / reloading write into a temp folder). A copy leaves the stage file as it was, so it does not move the saved fit.
+    """
+    if _is_copy(filepath):
+        return
     scene = getattr(bpy.context, "scene", None)
     if scene is not None:
         store_fit([obj for obj in scene.objects if DRAG_KEY in obj])
+
+
+def _is_copy(filepath) -> bool:
+    """Whether ``filepath`` (what ``save_post`` got) is another file than the open one, i.e. a copy was written."""
+    if not filepath or not bpy.data.filepath:
+        return False
+    try:
+        return Path(filepath).resolve() != Path(bpy.data.filepath).resolve()
+    except OSError:
+        return str(filepath) != bpy.data.filepath
+
+
+def follow_constraints(scene=None) -> list:
+    """Every constraint by which Drag into place makes a hand follow a marker (the hands' IK), in ``scene``."""
+    scene = scene if scene is not None else bpy.context.scene
+    found = []
+    for obj in scene.objects:
+        if obj.type != "ARMATURE" or obj.pose is None:
+            continue
+        for bone in obj.pose.bones:
+            found.extend(item for item in bone.constraints if item.name.startswith(FOLLOW_PREFIX))
+    return found
+
+
+@contextmanager
+def hands_let_go(scene=None):
+    """While the block runs, the hands do not follow the markers; afterwards they do again.
+
+    The game reads a fit off where the fists close in the gun's frame. With the hands following the Grip and Support
+    markers, a moved gun takes the fists along and the grip never changes – so a copy for the game is written inside
+    this block (KIT-66): there the fists stand as the stage's own pose has them. Only constraints that were acting are
+    muted, and exactly those act again afterwards, also when the block fails. Yields how many were muted.
+    """
+    muted = [item for item in follow_constraints(scene) if not item.mute]
+    for item in muted:
+        item.mute = True
+    try:
+        yield len(muted)
+    finally:
+        for item in muted:
+            item.mute = False
 
 
 # --- the buttons --------------------------------------------------------------------------------------------------

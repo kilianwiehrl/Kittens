@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402
 
 helpers.kittens()
+fit_drag = importlib.import_module("kittens.tools.fit_drag")
 fit_motion = importlib.import_module("kittens.tools.fit_motion")
 hooks = importlib.import_module("kittens.core.hooks")
 panel = importlib.import_module("kittens.ui.panel")
@@ -257,6 +258,31 @@ def _gun_location_in(blend: Path, object_name: str) -> Vector:
         return obj.location.copy()
     finally:
         bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def _hand_on_alpha(scene):
+    """A Mixamo-like right arm whose hand follows a Grip marker on gun alpha, linked as Drag into place links it."""
+    gun = scene.objects["gun_alpha"]
+    grip = bpy.data.objects.new("Grip", None)
+    scene.collection.objects.link(grip)
+    grip.parent = gun
+    armature = bpy.data.armatures.new("rig_alpha")
+    rig = bpy.data.objects.new("rig_alpha", armature)
+    scene.collection.objects.link(rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    bones = armature.edit_bones
+    upper = bones.new("mixamorig:RightArm")
+    upper.head, upper.tail = gun.location + Vector((-0.45, 0.0, 0.25)), gun.location + Vector((-0.25, 0.0, 0.05))
+    fore = bones.new("mixamorig:RightForeArm")
+    fore.head, fore.tail = upper.tail, gun.location + Vector((-0.08, 0.0, 0.0))
+    fore.parent, fore.use_connect = upper, True
+    hand = bones.new("mixamorig:RightHand")
+    hand.head, hand.tail = fore.tail, gun.location
+    hand.parent, hand.use_connect = fore, True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    return fit_drag.link_hand(scene, rig, rig.pose.bones["mixamorig:RightHand"], grip)
 
 
 def _hide_beta(scene) -> None:
@@ -516,6 +542,37 @@ def test_the_button_hands_the_fit_copy_to_the_game_script():
     assert opened == [out / "motion_fit.png"], opened
     assert (_gun_location_in(view.stage, "gun_alpha") - Vector(GUN_MOVED)).length < 1e-5, "the copy lacks the move"
     assert bpy.data.filepath == str(stage), "the open file was replaced or saved"
+
+
+def test_the_copy_lets_the_hands_go_so_the_moved_grip_shows():
+    """KIT-66: the game's fit_motion.py takes the fit from the gun against the holding fist; a fist that follows the
+    gun's Grip marker would keep the old grip in every frame. The open stage keeps its hand following."""
+    game = _game_with_motion_script("hook_hands")
+    stage = _folder("hook_hands_stage") / STAGE_NAME
+    _small_stage(stage)
+    bpy.ops.wm.open_mainfile(filepath=str(stage))
+    scene = bpy.context.scene
+    constraint = _hand_on_alpha(scene)
+    scene.objects["gun_alpha"].location.z += 0.03
+    bpy.context.view_layer.update()
+    record = []
+
+    def note(*_args):
+        record.append([item.mute for item in fit_drag.follow_constraints(bpy.context.scene)])
+
+    bpy.app.handlers.save_pre.append(note)
+    try:
+        fit_motion.show_fit(
+            "alpha",
+            profiles_module.load("st_operators"),
+            settings_module.Settings(game_project=str(game)),
+            out_dir=_folder("hook_hands_out"),
+            opener=_recorder([]),
+        )
+    finally:
+        bpy.app.handlers.save_pre.remove(note)
+    assert record == [[True]], f"the fit copy was written with the hand following its marker: {record}"
+    assert not constraint.mute, "the open stage stopped its hand following the marker"
 
 
 if __name__ == "__main__":

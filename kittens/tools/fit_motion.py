@@ -30,6 +30,7 @@ import bpy
 from ..core import hooks as hooks_module
 from ..core import profiles as profiles_module
 from ..core import settings as settings_module
+from . import fit_drag
 
 NAME = "Show walking / reloading"
 SECTION = "Fit in hands"
@@ -145,11 +146,15 @@ def save_fit_copy(out_dir) -> Path:
     """Write the current file, unsaved changes included, as a ``.blend`` copy into ``out_dir`` and return its path.
 
     ``copy=True`` leaves the open file as it is, so the user's stage file and the game stay untouched; the copy is
-    what the hook reads, so a gun moved but not saved is in it.
+    what the hook reads, so a gun moved but not saved is in it. The hands that Drag into place makes follow the markers
+    are **let go** in the copy (:func:`kittens.tools.fit_drag.hands_let_go`): the game's script takes the fit from where
+    the gun sits against the holding fist, so the fist must stay where the stage's pose has it, as Save into game reads
+    it (KIT-66). The open stage keeps its hands following.
     """
     copy = Path(out_dir) / STAGE_COPY
     copy.parent.mkdir(parents=True, exist_ok=True)
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+    with fit_drag.hands_let_go(bpy.context.scene):
+        result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
     if "FINISHED" not in (result or {}) or not copy.is_file():
         raise FitMotionError(f"Blender cannot write the fit copy {copy}.")
     return copy

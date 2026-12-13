@@ -22,7 +22,12 @@ The panel's **Fit in hands** box gets the saving step after "Show on person" (KI
 5. afterwards **Godot imports the game's Godot project once**: the folder inside the game project that holds
    ``project.godot`` (St. Operators: ``game/``) is imported with ``settings.godot`` and
    ``--headless --path <project> --import``, so the game sees the new files. Without a Godot path or a
-   ``project.godot`` the fit is still saved and the button says what is missing.
+   ``project.godot`` the fit is still saved and the button says what is missing;
+6. **the open stage takes the saved fit as its new start** (KIT-67), as the game's own apply does to the stage it
+   runs on: the game moves the gun's origin to the new grip and stores the new ``fit_start`` – but only in the copy.
+   Kittens reads that ``fit_start`` back from the copy and moves the open gun's origin the same way, without moving
+   what the user sees (the mesh, the markers and the hands stay put). So a second click without a new move changes
+   nothing, a further move is saved as only that move, and Reset returns to the fit just saved.
 
 A profile without a ``fit_apply`` hook (the shipped ``example``) says so with the core's own message, and no copy is
 written. Dragging the gun and its markers is KIT-35.
@@ -44,6 +49,7 @@ from ..core import open_model as open_model_module
 from ..core import profiles as profiles_module
 from ..core import save_model as save_model_module
 from ..core import settings as settings_module
+from . import fit_drag
 
 NAME = "Save into game"
 SECTION = "Fit in hands"
@@ -89,6 +95,7 @@ class SaveResult:
     moved: bool  # False when the stage had nothing moved and the game stayed as it was
     changed: tuple[str, ...]
     godot: str
+    followed: bool = False  # True when the open stage took the saved fit as its new start
 
     @property
     def imported(self) -> bool:
@@ -203,6 +210,51 @@ def _moved(obj) -> bool:
         for row_now, row_start in zip(obj.matrix_world, start)
         for a, b in zip(row_now, row_start)
     )
+
+
+def moved_markers(scene, gun: str, profile) -> list[str]:
+    """The held markers (Grip, Support) of ``gun`` that were dragged on their own since the last saved fit.
+
+    Drag into place remembers each part's place in the gun (its saved fit). A held marker whose place in the gun
+    differs from it was moved alone: the fists followed it, but the game reads the grip off the fists against the gun,
+    and in the fit copy the fists stand where the stage's pose has them – so such a move would be lost without a word.
+    """
+    gun_object = stage_gun(scene, gun)
+    if gun_object is None:
+        return []
+    names = []
+    for marker in fit_drag.held_markers(fit_drag.marker_objects(scene, gun_object, profile), profile):
+        fit = fit_drag.saved_fit(marker)
+        if fit is None:
+            continue  # never set up by Drag into place: no place to compare with
+        if any(
+            abs(now - before) > MOVE_TOLERANCE
+            for row_now, row_before in zip(marker.matrix_basis, fit)
+            for now, before in zip(row_now, row_before)
+        ):
+            names.append(marker.name)
+    return names
+
+
+def check_markers(scene, gun: str, profile) -> None:
+    """Refuse a save when a Grip or Support marker was dragged on its own (MODELER.md Decisions, KIT-66).
+
+    The game takes the grip from where the hands hold the gun, so a fit is made by moving the gun, not its markers.
+    Raises :class:`FitSaveError` with what to do instead.
+    """
+    names = moved_markers(scene, gun, profile)
+    if names:
+        raise FitSaveError(
+            f"You moved {_and(names)} on {'its' if len(names) == 1 else 'their'} own. The game reads the grip from "
+            "where the hands hold the gun, so a fit is made by moving the gun: put the marker back (Ctrl+Z, or Reset "
+            "to the saved fit), then move the gun until the hands sit right, and click again."
+        )
+
+
+def _and(names) -> str:
+    """``Grip`` / ``Grip and Support``: names for a sentence."""
+    names = list(names)
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def check_one_fit(scene, gun: str) -> None:
@@ -332,7 +384,10 @@ def save_fit_copy(out_dir) -> Path:
     applies, so a gun moved but not saved is in it. The copy is written with every object of the scene **visible**:
     the stage hides the guns and people the user did not choose, and the game's script cannot read a hidden person's
     fists – it takes every gun for moved and rewrites it then (KIT-34 verification). The open stage gets exactly its
-    own hidden objects back, also when the copy cannot be written.
+    own hidden objects back, also when the copy cannot be written. The hands that Drag into place makes follow the
+    markers are **let go** in the copy (:func:`kittens.tools.fit_drag.hands_let_go`): the game reads the new grip off
+    where the fists close in the gun's frame, so the fists must stay where the stage's pose has them; the open stage
+    keeps its hands following.
     """
     copy = Path(out_dir) / STAGE_COPY
     copy.parent.mkdir(parents=True, exist_ok=True)
@@ -340,10 +395,13 @@ def save_fit_copy(out_dir) -> Path:
     hidden = _hidden_state(scene)
     try:
         _show_all(scene)
-        try:
-            result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
-        except RuntimeError as error:
-            raise FitSaveError(f"Cannot write the fit copy {copy}: {error}") from error
+        # The game reads the grip off the fists: in the copy they stand as the stage's own pose has them, not on the
+        # markers Drag into place makes them follow – else a moved gun takes the fists along (KIT-66).
+        with fit_drag.hands_let_go(scene):
+            try:
+                result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+            except RuntimeError as error:
+                raise FitSaveError(f"Cannot write the fit copy {copy}: {error}") from error
     finally:
         _restore_hidden(hidden)
     if "FINISHED" not in (result or {}) or not copy.is_file():
@@ -398,6 +456,7 @@ def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) 
         # Ask the core for its message, so a profile without the hook says why in the core's own words.
         raise FitSaveError(hooks_module.fit_apply(profile, stage, settings=settings, save=True).message)
     check_one_fit(bpy.context.scene, gun)
+    check_markers(bpy.context.scene, gun, profile)
     plan_files(gun, profile, settings, stage)  # fail early when the game has no model or source for this gun
     out = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="kittens_fit_save_"))
     out.mkdir(parents=True, exist_ok=True)
@@ -407,12 +466,88 @@ def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) 
         raise FitSaveError(result.message)
     changed = changed_lines(result)
     moved = not any(line.startswith("NOTHING MOVED") for line in changed)
+    followed = False
     if moved:
+        # The game made the copy its new start; the open stage must follow, or the next save repeats the move.
+        followed = follow_saved_fit(bpy.context.scene, gun, copy)
         godot = _godot_note(settings, settings.game_project_path, importer)
     else:
         # The game wrote nothing; importing the game project would only cost a Godot start.
         godot = "Nothing was moved in the stage, so Kittens did not import the game."
-    return SaveResult(gun=gun, copy=copy, moved=moved, changed=changed, godot=godot)
+    return SaveResult(gun=gun, copy=copy, moved=moved, changed=changed, godot=godot, followed=followed)
+
+
+def follow_saved_fit(scene, gun: str, copy) -> bool:
+    """Make the open stage's gun start where the game's apply left it in ``copy``; True when it moved its start.
+
+    The game's apply moves a saved gun's origin to its new grip and stores that place as ``fit_start`` – in the copy
+    it was given, not in the open stage. Kittens reads the copy's ``fit_start`` and does the same to the open gun:
+    the origin moves there, the mesh is moved back by the same amount and the gun's children (the markers) keep
+    their place, so nothing the user sees moves and the hands keep holding the markers. Then the drag parts store
+    this fit as the one Reset returns to. A copy without a ``fit_start`` for the gun (a profile whose apply keeps
+    none) changes nothing.
+    """
+    obj = stage_gun(scene, gun)
+    if obj is None:
+        return False
+    start = _copy_start(copy, obj.name)
+    if start is None:
+        return False
+    shift = obj.matrix_world.inverted() @ start  # in the gun's own frame: where the origin goes
+    if _same_matrix(shift, Matrix.Identity(4)):
+        obj["fit_start"] = _values(start)
+        return False
+    back = shift.inverted()
+    if getattr(obj, "data", None) is not None and hasattr(obj.data, "transform"):
+        obj.data.transform(back)  # the mesh stays where it is seen
+    for child in obj.children:
+        child.matrix_parent_inverse = back @ child.matrix_parent_inverse  # markers keep their place and basis
+    obj.matrix_world = start
+    obj["fit_start"] = _values(start)
+    bpy.context.view_layer.update()
+    fit_drag.store_fit([part for part in scene.objects if fit_drag.DRAG_KEY in part])
+    return True
+
+
+def _copy_start(copy, name: str):
+    """The ``fit_start`` the applied copy holds for object ``name``, as a Matrix; None when it has none.
+
+    The object is linked from the copy only to read its property, and the link is removed again at once.
+    """
+    path = Path(copy)
+    if not path.is_file():
+        return None
+    try:
+        with bpy.data.libraries.load(str(path), link=True) as (data_from, data_to):
+            data_to.objects = [name] if name in data_from.objects else []
+        linked = [obj for obj in data_to.objects if obj is not None]
+        raw = list(linked[0].get("fit_start") or []) if linked else []
+    except (OSError, RuntimeError):
+        raw = []  # an unreadable copy: the stage keeps its start, as before this step existed
+    finally:
+        for library in [item for item in bpy.data.libraries if _same_file(item.filepath, path)]:
+            bpy.data.libraries.remove(library)
+    if len(raw) != 16:
+        return None
+    return Matrix([raw[index : index + 4] for index in range(0, 16, 4)])
+
+
+def _same_matrix(first, second) -> bool:
+    """Whether two matrices agree within the game's own tolerance for "moved"."""
+    return all(abs(a - b) <= MOVE_TOLERANCE for row_a, row_b in zip(first, second) for a, b in zip(row_a, row_b))
+
+
+def _same_file(library_path: str, path: Path) -> bool:
+    """Whether a library's (possibly ``//``-relative) path is ``path``."""
+    try:
+        return Path(bpy.path.abspath(library_path)).resolve() == path.resolve()
+    except OSError:
+        return False
+
+
+def _values(matrix) -> list[float]:
+    """A matrix as the 16 numbers ``fit_start`` holds, row by row."""
+    return [value for row in matrix for value in row]
 
 
 def changed_lines(result) -> tuple[str, ...]:
@@ -528,6 +663,7 @@ def current_plan(scene=None):
     if problem:
         raise FitSaveError(problem)
     check_one_fit(scene, gun)
+    check_markers(scene, gun, profile)
     stage = Path(bpy.data.filepath) if bpy.data.filepath else None
     if stage is None:
         raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")
