@@ -9,6 +9,7 @@ temp folder. The tests that must see "MPFB not installed" hide every MPFB name i
 
 import contextlib
 import importlib
+import json
 import sys
 import types
 from pathlib import Path
@@ -227,12 +228,94 @@ def test_list_assets_files_facial_hair_under_clothes():
     assert beards.names == ["beard001", "goatee01", "moustache01"], beards.names
 
 
+# The five facial hair assets of MPFB's bodyparts pack, as its packs/bodyparts05.json names them.
+PACK_FACIAL_HAIR = (
+    "culturalibre_faun_beard",
+    "grinsegold_beard_sigmund_wip",
+    "rehmanpolanski_beard_viking",
+    "rehmanpolanski_moustache_viking",
+    "wdg_scruffy_beard",
+)
+
+
+def _pack_record(data, name, entries):
+    """Write a pack record like MPFB's load_pack keeps it: <data>/packs/<name>.json, asset -> category and type."""
+    folder = data / "packs"
+    folder.mkdir(parents=True, exist_ok=True)
+    record = {asset: {"category": category, "type": "clothes"} for asset, category in entries}
+    (folder / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_list_assets_finds_the_bodyparts_pack_beards_by_their_names():
+    """The real pack names have the beard word in the middle or at the end, not at the start."""
+    data = _mpfb_folder("list_pack_beards", clothes=PACK_FACIAL_HAIR + ("cortu_cargo_pants", "t_shirt"))
+    beards = people.list_assets("beard", data_dir=data)
+    assert beards.names == list(PACK_FACIAL_HAIR), beards.names
+    assert beards.message == "", beards.message
+    for asset in beards.assets:
+        assert asset.thumb is not None and asset.thumb.name == f"{asset.name}.thumb", asset
+
+
+def test_list_assets_uses_the_packs_facial_hair_category():
+    """An asset the pack files as Facialhair is a beard even when no word of its name says so."""
+    data = _mpfb_folder("list_pack_category", clothes=("faun_whiskers", "fancy_vest", "wdg_scruffy_beard"))
+    _pack_record(data, "bodyparts05", (("faun_whiskers", "Facialhair"), ("wdg_scruffy_beard", "Facialhair")))
+    _pack_record(data, "shirts01", (("fancy_vest", "Shirts"),))
+    (data / "packs" / "broken.json").write_text("{not json", encoding="utf-8")
+    beards = people.list_assets("beard", data_dir=data)
+    assert beards.names == ["faun_whiskers", "wdg_scruffy_beard"], beards.names
+
+
+def test_find_person_and_swap_handle_a_bodyparts_pack_beard():
+    body, rig = _person(assets=(("hair", "short01"), ("beard", "rehmanpolanski_beard_viking")))
+    data = _mpfb_folder("swap_pack_beard", clothes=PACK_FACIAL_HAIR)
+    before = _bones(rig)
+    person, message = people.find_person()
+    assert person is not None, message
+    assert person.names("beard") == ["rehmanpolanski_beard_viking"], person.names("beard")
+    with _fake_mpfb(data):
+        added = people.swap_asset(person, "beard", "wdg_scruffy_beard")
+        assert added is not None, "the new beard was not added"
+        person, message = people.find_person()
+    assert person is not None, message
+    assert person.names("beard") == ["wdg_scruffy_beard"], "the old beard must be gone: " + str(person.names("beard"))
+    assert person.names("hair") == ["short01"], "another kind must stay"
+    assert _bones(rig) == before, "the swap changed the skeleton"
+
+    people.swap_asset(person, "beard", None)
+    person, message = people.find_person()
+    assert person.names("beard") == [], person.names("beard")
+
+
 def test_list_assets_without_mpfb_says_not_installed():
     with _no_mpfb():
         for kind in people.ASSET_KINDS:
             assets = people.list_assets(kind)
             assert assets.assets == [], (kind, assets)
             assert assets.message == "MPFB not installed", (kind, assets.message)
+
+
+def test_an_mpfb_that_fails_to_import_counts_as_not_installed():
+    """MPFB installed but not enabled breaks on import with a TypeError; the tools get a message, no exception."""
+    root = helpers.temp_dir() / "broken_mpfb_path"
+    services = root / "kittens_broken_mpfb" / "services"
+    services.mkdir(parents=True, exist_ok=True)
+    (services.parent / "__init__.py").write_text("", encoding="utf-8")
+    (services / "__init__.py").write_text("None['package']\n", encoding="utf-8")
+    previous = people.MPFB_MODULES
+    sys.path.insert(0, str(root))
+    people.MPFB_MODULES = ("kittens_broken_mpfb",)
+    try:
+        assert people.list_assets("beard").message == "MPFB not installed"
+        _person(assets=(("beard", "rehmanpolanski_beard_viking"),))
+        person, message = people.find_person()
+        assert person is not None, message
+        assert person.names("beard") == ["rehmanpolanski_beard_viking"], person.names("beard")
+    finally:
+        people.MPFB_MODULES = previous
+        sys.path.remove(str(root))
+        for name in [name for name in sys.modules if name.startswith("kittens_broken_mpfb")]:
+            sys.modules.pop(name)
 
 
 def test_list_assets_names_a_folder_it_cannot_find():

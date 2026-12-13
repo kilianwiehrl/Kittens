@@ -11,7 +11,9 @@ skin). A file without a person gives no person and a message, never an exception
 :func:`list_assets` lists one kind of MPFB's **installed** assets with their own ``.thumb`` picture. The folder
 comes from MPFB itself (``LocationService.get_user_data()``), never from a machine path in this repository. The
 facial hair (beards and moustaches of the bodyparts pack) is filed under ``clothes`` by MPFB; it is recognised by
-its name. Without MPFB the lists are empty and the message is "MPFB not installed".
+the pack's own record (``packs/*.json``, category ``Facialhair``) or by a word of its name such as ``beard`` or
+``moustache`` anywhere in it (``rehmanpolanski_beard_viking``). Without MPFB the lists are empty and the message
+is "MPFB not installed".
 
 :func:`swap_asset` takes one asset of a kind off the person and puts the other one on in its place, on the same
 armature; ``name=None`` takes it off. The new mesh is made by MPFB's own ``HumanService``, so it is fitted and
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -49,7 +52,9 @@ FOLDERS = {
     "eyebrow": ("eyebrows", ".mhclo"),
     "skin": ("skins", ".mhmat"),
 }
+# A clothes asset is facial hair when one word of its name starts with one of these (words split at "_", "-", " ").
 FACIAL_HAIR_PREFIXES = ("beard", "fullbeard", "goatee", "moustache", "mustache", "sideburn", "stubble")
+FACIAL_HAIR_CATEGORY = "facialhair"  # the category MPFB's pack records (``packs/<pack>.json``) give facial hair
 MPFB_OBJECT_TYPES = {"hair": "Hair", "beard": "Clothes", "eyebrow": "Eyebrows"}  # for add_mhclo_asset
 
 # MPFB's own custom properties, as MPFB writes them on its objects (``BlenderConfigSet`` prefix + set prefix).
@@ -150,10 +155,11 @@ def list_assets(kind: str, data_dir=None) -> AssetList:
     folder_name, suffix = FOLDERS[kind]
     folder = Path(data_dir) / folder_name
     found: dict[str, Asset] = {}
+    facial_hair = _pack_facial_hair(data_dir) if kind == "beard" else frozenset()
     if folder.is_dir():
         for path in sorted(folder.rglob("*" + suffix)):
             name = path.stem
-            if kind == "beard" and not _is_facial_hair(name):
+            if kind == "beard" and not _is_facial_hair(name, facial_hair):
                 continue
             # The same asset can be installed twice (two packs); the first by path wins.
             found.setdefault(name.casefold(), Asset(kind=kind, name=name, path=path, thumb=_thumb(path)))
@@ -265,12 +271,13 @@ def _assets_of(body, rig) -> dict[str, list[str]]:
     """The hair, facial hair, eyebrow and skin assets the person wears now (names, sorted)."""
     found: dict[str, list[str]] = {kind: [] for kind in ASSET_KINDS}
     prefix = _base_name(body).casefold() + "."
+    facial_hair = _installed_facial_hair()
     for obj in bpy.data.objects:
         if obj.type != "MESH" or obj is body:
             continue
         if not (obj.name.casefold().startswith(prefix) or obj.parent is body or _belongs(obj, rig)):
             continue
-        kind, name = _asset_of(obj)
+        kind, name = _asset_of(obj, facial_hair)
         if kind is not None and name:
             found[kind].append(name)
     skin = _skin_name(body)
@@ -279,8 +286,11 @@ def _assets_of(body, rig) -> dict[str, list[str]]:
     return {kind: sorted(set(names), key=str.casefold) for kind, names in found.items()}
 
 
-def _asset_of(obj) -> tuple[str | None, str]:
-    """The kind and the name of one asset object; ``(None, "")`` for a mesh that is not a person asset."""
+def _asset_of(obj, facial_hair=frozenset()) -> tuple[str | None, str]:
+    """The kind and the name of one asset object; ``(None, "")`` for a mesh that is not a person asset.
+
+    ``facial_hair`` holds the (casefolded) names the installed packs file as facial hair.
+    """
     kind = _prop(obj, KIND_PROP)
     if kind in ASSET_KINDS:
         return kind, _prop(obj, NAME_PROP) or _asset_name(obj)
@@ -291,7 +301,7 @@ def _asset_of(obj) -> tuple[str | None, str]:
         return "hair", name
     if object_type in ("eyebrow", "eyebrows"):
         return "eyebrow", name
-    if object_type == "clothes" and _is_facial_hair(name):
+    if object_type == "clothes" and _is_facial_hair(name, facial_hair):
         return "beard", name
     return None, ""
 
@@ -350,11 +360,15 @@ def _prop(obj, name: str) -> str:
 
 
 def _mpfb():
-    """MPFB's ``services`` module (``HumanService``, ``LocationService``), or None when MPFB is not installed."""
+    """MPFB's ``services`` module (``HumanService``, ``LocationService``), or None when MPFB cannot be used.
+
+    MPFB installed but not enabled fails on import with other errors than ``ImportError`` (its services read the
+    add-on's own context); that counts as not installed, never as an exception for the tools.
+    """
     for base in MPFB_MODULES:
         try:
             services = importlib.import_module(f"{base}.services")
-        except ImportError:
+        except Exception:  # noqa: BLE001 – any import failure means MPFB is not usable here
             continue
         if getattr(services, "HumanService", None) is not None and getattr(services, "LocationService", None) is not None:
             return services
@@ -369,8 +383,41 @@ def _thumb(path: Path) -> Path | None:
     return None
 
 
-def _is_facial_hair(name: str) -> bool:
-    return name.casefold().startswith(FACIAL_HAIR_PREFIXES)
+def _is_facial_hair(name: str, facial_hair=frozenset()) -> bool:
+    """True for a beard or moustache: a pack records it as facial hair, or a word of its name says so."""
+    key = name.casefold()
+    if key in facial_hair:
+        return True
+    return any(word.startswith(FACIAL_HAIR_PREFIXES) for word in re.split(r"[^0-9a-z]+", key) if word)
+
+
+def _pack_facial_hair(data_dir) -> frozenset[str]:
+    """The asset names (casefolded) the pack records in ``<data>/packs/*.json`` give the category facial hair.
+
+    MPFB's ``load_pack`` keeps each pack's record: a JSON object, asset name -> {"category": ..., "type": ...}.
+    A missing or broken record is skipped: the name words still find the usual beards.
+    """
+    names = set()
+    folder = Path(data_dir) / "packs"
+    if not folder.is_dir():
+        return frozenset()
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        for name, entry in record.items():
+            if isinstance(entry, dict) and str(entry.get("category", "")).casefold() == FACIAL_HAIR_CATEGORY:
+                names.add(str(name).casefold())
+    return frozenset(names)
+
+
+def _installed_facial_hair() -> frozenset[str]:
+    """The facial hair names of the packs MPFB has installed (empty without MPFB)."""
+    data_dir, _message = mpfb_data()
+    return _pack_facial_hair(data_dir) if data_dir is not None else frozenset()
 
 
 def _find_asset(data_dir, kind: str, name: str) -> Asset | None:
@@ -414,13 +461,14 @@ def _objects_of_kind(person: Person, kind: str) -> list[bpy.types.Object]:
     """The asset objects of ``kind`` on this person (not another person's assets in the same file)."""
     body = person.body
     prefix = _base_name(body).casefold() + "."
+    facial_hair = _installed_facial_hair() if kind == "beard" else frozenset()
     found = []
     for obj in bpy.data.objects:
         if obj.type != "MESH" or obj is body:
             continue
         if not (obj.name.casefold().startswith(prefix) or obj.parent is body or _belongs(obj, person.armature)):
             continue
-        if _asset_of(obj)[0] == kind:
+        if _asset_of(obj, facial_hair)[0] == kind:
             found.append(obj)
     return found
 
