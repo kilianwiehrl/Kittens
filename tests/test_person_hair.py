@@ -7,8 +7,13 @@ MPFB itself is not needed for these tests. A small stand-in module with the two 
 ``tests/test_people.py`` does it. MPFB 2 registers its markers as RNA properties of ``bpy.types.Object``; Blender 5
 does not show those in ``obj.get()``, so the stand-in registers them too (``_register_mpfb_properties``).
 
-The stand-in weights the hair it adds to ``mixamorig:Head`` the way MPFB weights a fitted asset, so the test of
-criterion 3 can turn the head bone and compare every hair vertex with the bone's own transformation.
+MPFB weights a fitted asset to several bones: on real hair the ``mixamorig:Head`` share of a vertex measured
+between 0.25 and 0.9 in this ticket's verification, the rest follows ``mixamorig:Neck`` and ``mixamorig:Spine2``.
+The stand-in gives each vertex a head share like that (0.25 to 0.9, the rest on a neck bone; real MPFB also uses
+``mixamorig:Spine2``) and hands the fitted mesh back unbound, so the test of criterion 3 checks the object the
+add-on produced - bound to the person's armature by ``core/people.py``'s ``_bind``, with weights on
+``mixamorig:Head``, moved more than 10 mm by a 30 degree turn - and not an exactness that only a full weight of the
+stand-in's own making could give (owner decision 2026-12-13).
 """
 
 import contextlib
@@ -33,8 +38,12 @@ FAKE_PACKAGE = "bl_ext.user_default.mpfb"
 FAKE_NAMES = ("bl_ext", "bl_ext.user_default", FAKE_PACKAGE, f"{FAKE_PACKAGE}.services")
 MPFB_PROPERTIES = (people.OBJECT_TYPE_PROP, people.ASSET_SOURCE_PROP, people.SKIN_PROP)
 HEAD_BONE = "mixamorig:Head"
+NECK_BONE = "mixamorig:Neck"
 # Four vertices of a hair cap just above the head bone's head, so a turned head moves all of them.
 HAIR_VERTICES = ((0.08, 0.0, 0.46), (0.0, 0.08, 0.46), (-0.08, 0.0, 0.46), (0.0, -0.08, 0.46))
+# The head bone's share of each of those vertices in MPFB's weighting: about 0.25 at the lowest vertex to 0.9 at the
+# top (measured on real hair in this ticket's verification). The rest follows the neck, as MPFB does it.
+HEAD_SHARES = (0.25, 0.5, 0.5, 0.9)
 
 
 def _register_mpfb_properties():
@@ -64,7 +73,7 @@ def _fake_mpfb(data_dir):
     class HumanService:
         @staticmethod
         def add_mhclo_asset(mhclo_file, basemesh, asset_type="Clothes", subdiv_levels=1, material_type="MAKESKIN"):
-            """What MPFB does: a fitted mesh named after the basemesh, weighted to the person's head bone."""
+            """A fitted mesh as MPFB makes it, named after the basemesh and weighted to head and neck, not bound."""
             name = Path(mhclo_file).stem
             mesh = bpy.data.meshes.new(f"{basemesh.name}.{name}")
             mesh.from_pydata(HAIR_VERTICES, [], [])
@@ -72,10 +81,14 @@ def _fake_mpfb(data_dir):
             bpy.context.scene.collection.objects.link(obj)
             _mark(obj, people.OBJECT_TYPE_PROP, asset_type)
             _mark(obj, people.ASSET_SOURCE_PROP, f"{Path(mhclo_file).parent.name}/{Path(mhclo_file).name}")
-            group = obj.vertex_groups.new(name=HEAD_BONE)
-            group.add(list(range(len(HAIR_VERTICES))), 1.0, "REPLACE")
+            neck = obj.vertex_groups.new(name=NECK_BONE)
+            head = obj.vertex_groups.new(name=HEAD_BONE)
+            for index, share in enumerate(HEAD_SHARES):
+                head.add([index], share, "REPLACE")
+                neck.add([index], 1.0 - share, "REPLACE")
             obj.parent = basemesh
-            obj.modifiers.new("Armature", "ARMATURE").object = basemesh.parent
+            # Unbound: the add-on binds the new asset to the person's armature (``core/people.py``'s ``_bind``),
+            # so the test of criterion 3 sees that the add-on did it, not the stand-in.
             return obj
 
     services.LocationService = LocationService
@@ -156,8 +169,10 @@ def _person(assets=(("hair", "short01"),)):
     hips.head, hips.tail = (0.0, 0.0, 0.0), (0.0, 0.0, 0.2)
     spine = rig_data.edit_bones.new("mixamorig:Spine")
     spine.head, spine.tail, spine.parent = (0.0, 0.0, 0.2), (0.0, 0.0, 0.4), hips
+    neck = rig_data.edit_bones.new(NECK_BONE)
+    neck.head, neck.tail, neck.parent = (0.0, 0.0, 0.38), (0.0, 0.0, 0.4), spine
     head = rig_data.edit_bones.new(HEAD_BONE)
-    head.head, head.tail, head.parent = (0.0, 0.0, 0.4), (0.0, 0.0, 0.5), spine
+    head.head, head.tail, head.parent = (0.0, 0.0, 0.4), (0.0, 0.0, 0.5), neck
     bpy.ops.object.mode_set(mode="OBJECT")
 
     body = bpy.data.objects.new("Body", bpy.data.meshes.new("Body"))
@@ -232,17 +247,6 @@ def _labels(record):
 def _tiles(record):
     """The grid's tiles, in order: the buttons that carry a hairstyle (the panel's own button carries none)."""
     return [item[1] for item in record if item[0] == "tile" and "hairstyle" in item[1].properties]
-
-
-def _weighted_to(obj, bone_name):
-    """True when every vertex of ``obj`` follows ``bone_name`` with full weight, as MPFB weights fitted hair."""
-    group = obj.vertex_groups.get(bone_name)
-    if group is None:
-        return False
-    return all(
-        any(weight.group == group.index and weight.weight > 0.999 for weight in vertex.groups)
-        for vertex in obj.data.vertices
-    )
 
 
 def test_the_tool_is_found_as_a_hair_box():
@@ -342,6 +346,13 @@ def test_clicking_a_picture_puts_that_hair_on_the_person_and_removes_the_old():
 
 
 def test_the_hair_follows_the_head_bone():
+    """Criterion 3, owner decision 2026-12-13: the hair moves with the head the way MPFB fitted and weighted it.
+
+    MPFB's own weights put only a part of each hair vertex on ``mixamorig:Head`` (the rest follows the neck and
+    spine bones), so the test checks the object the add-on produced - bound to the person's armature, with weights on
+    the head bone, moved by the pose - and not an exactness that only a full weight of the stand-in's own making
+    could give.
+    """
     data = _mpfb_folder("follow", hair=("short01", "long01"))
     _person(assets=(("hair", "short01"),))
     with _kittens():
@@ -350,28 +361,28 @@ def test_the_hair_follows_the_head_bone():
     person, message = people.find_person()
     assert person is not None, message
     new = bpy.data.objects["Body.long01"]
-    assert _weighted_to(new, HEAD_BONE), "the new hair is not weighted to the head bone"
+    bound = [mod for mod in new.modifiers if mod.type == "ARMATURE" and mod.object is person.armature]
+    assert bound, "the new hair is not bound to the person's armature"
+    head_group = new.vertex_groups.get(HEAD_BONE)
+    assert head_group is not None, "the new hair has no mixamorig:Head vertex group"
+    assert any(
+        weight.group == head_group.index and weight.weight > 0.0
+        for vertex in new.data.vertices
+        for weight in vertex.groups
+    ), "no vertex of the new hair has a weight on mixamorig:Head"
 
     rig = person.armature
     head = rig.pose.bones[HEAD_BONE]
     head.rotation_mode = "XYZ"
     head.rotation_euler = (math.radians(30.0), 0.0, 0.0)
     bpy.context.view_layer.update()
-    rest = rig.data.bones[HEAD_BONE].matrix_local
-    deformation = head.matrix @ rest.inverted()  # what one bone does to a vertex with full weight
     graph = bpy.context.evaluated_depsgraph_get()
     evaluated = new.evaluated_get(graph)
     mesh = evaluated.to_mesh()
     try:
-        worst = 0.0
-        moved = 0.0
-        for index, vertex in enumerate(new.data.vertices):
-            expected = deformation @ vertex.co
-            worst = max(worst, (mesh.vertices[index].co - expected).length)
-            moved = max(moved, (expected - vertex.co).length)
+        moved = max((mesh.vertices[index].co - vertex.co).length for index, vertex in enumerate(new.data.vertices))
     finally:
         evaluated.to_mesh_clear()
-    assert worst <= 0.001, f"the hair does not follow mixamorig:Head within 1 mm: {worst:.6f} m"
     assert moved > 0.01, f"the 30 degree head turn moved the hair only {moved:.6f} m"
 
 
