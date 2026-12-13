@@ -44,6 +44,7 @@ from ..core import open_model as open_model_module
 from ..core import profiles as profiles_module
 from ..core import save_model as save_model_module
 from ..core import settings as settings_module
+from . import fit_drag
 
 NAME = "Save into game"
 SECTION = "Fit in hands"
@@ -205,6 +206,51 @@ def _moved(obj) -> bool:
     )
 
 
+def moved_markers(scene, gun: str, profile) -> list[str]:
+    """The held markers (Grip, Support) of ``gun`` that were dragged on their own since the last saved fit.
+
+    Drag into place remembers each part's place in the gun (its saved fit). A held marker whose place in the gun
+    differs from it was moved alone: the fists followed it, but the game reads the grip off the fists against the gun,
+    and in the fit copy the fists stand where the stage's pose has them – so such a move would be lost without a word.
+    """
+    gun_object = stage_gun(scene, gun)
+    if gun_object is None:
+        return []
+    names = []
+    for marker in fit_drag.held_markers(fit_drag.marker_objects(scene, gun_object, profile), profile):
+        fit = fit_drag.saved_fit(marker)
+        if fit is None:
+            continue  # never set up by Drag into place: no place to compare with
+        if any(
+            abs(now - before) > MOVE_TOLERANCE
+            for row_now, row_before in zip(marker.matrix_basis, fit)
+            for now, before in zip(row_now, row_before)
+        ):
+            names.append(marker.name)
+    return names
+
+
+def check_markers(scene, gun: str, profile) -> None:
+    """Refuse a save when a Grip or Support marker was dragged on its own (MODELER.md Decisions, KIT-66).
+
+    The game takes the grip from where the hands hold the gun, so a fit is made by moving the gun, not its markers.
+    Raises :class:`FitSaveError` with what to do instead.
+    """
+    names = moved_markers(scene, gun, profile)
+    if names:
+        raise FitSaveError(
+            f"You moved {_and(names)} on {'its' if len(names) == 1 else 'their'} own. The game reads the grip from "
+            "where the hands hold the gun, so a fit is made by moving the gun: put the marker back (Ctrl+Z, or Reset "
+            "to the saved fit), then move the gun until the hands sit right, and click again."
+        )
+
+
+def _and(names) -> str:
+    """``Grip`` / ``Grip and Support``: names for a sentence."""
+    names = list(names)
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def check_one_fit(scene, gun: str) -> None:
     """Refuse a save when another visible gun of the stage was moved too.
 
@@ -332,7 +378,10 @@ def save_fit_copy(out_dir) -> Path:
     applies, so a gun moved but not saved is in it. The copy is written with every object of the scene **visible**:
     the stage hides the guns and people the user did not choose, and the game's script cannot read a hidden person's
     fists – it takes every gun for moved and rewrites it then (KIT-34 verification). The open stage gets exactly its
-    own hidden objects back, also when the copy cannot be written.
+    own hidden objects back, also when the copy cannot be written. The hands that Drag into place makes follow the
+    markers are **let go** in the copy (:func:`kittens.tools.fit_drag.hands_let_go`): the game reads the new grip off
+    where the fists close in the gun's frame, so the fists must stay where the stage's pose has them; the open stage
+    keeps its hands following.
     """
     copy = Path(out_dir) / STAGE_COPY
     copy.parent.mkdir(parents=True, exist_ok=True)
@@ -340,10 +389,13 @@ def save_fit_copy(out_dir) -> Path:
     hidden = _hidden_state(scene)
     try:
         _show_all(scene)
-        try:
-            result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
-        except RuntimeError as error:
-            raise FitSaveError(f"Cannot write the fit copy {copy}: {error}") from error
+        # The game reads the grip off the fists: in the copy they stand as the stage's own pose has them, not on the
+        # markers Drag into place makes them follow – else a moved gun takes the fists along (KIT-66).
+        with fit_drag.hands_let_go(scene):
+            try:
+                result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+            except RuntimeError as error:
+                raise FitSaveError(f"Cannot write the fit copy {copy}: {error}") from error
     finally:
         _restore_hidden(hidden)
     if "FINISHED" not in (result or {}) or not copy.is_file():
@@ -398,6 +450,7 @@ def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) 
         # Ask the core for its message, so a profile without the hook says why in the core's own words.
         raise FitSaveError(hooks_module.fit_apply(profile, stage, settings=settings, save=True).message)
     check_one_fit(bpy.context.scene, gun)
+    check_markers(bpy.context.scene, gun, profile)
     plan_files(gun, profile, settings, stage)  # fail early when the game has no model or source for this gun
     out = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="kittens_fit_save_"))
     out.mkdir(parents=True, exist_ok=True)
@@ -528,6 +581,7 @@ def current_plan(scene=None):
     if problem:
         raise FitSaveError(problem)
     check_one_fit(scene, gun)
+    check_markers(scene, gun, profile)
     stage = Path(bpy.data.filepath) if bpy.data.filepath else None
     if stage is None:
         raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")
