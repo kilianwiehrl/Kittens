@@ -17,7 +17,8 @@ The panel's **Fit in hands** box gets the saving step after "Show on person" (KI
    own ``apply_fits`` script. **Only the gun that was moved changes**: its source is shifted so the grip is at the
    origin, ``Support`` is set, the source is saved, the ``.glb`` and the icon are written, the gun goes into
    ``hand_edited.txt`` so the build scripts leave it alone, and ``weapons.json`` gets its length when the gun was
-   scaled;
+   scaled. A second moved gun in the stage is refused with a hint: the window names one gun's files, so it can never
+   promise less than the save writes;
 5. afterwards **Godot imports the game's Godot project once**: the folder inside the game project that holds
    ``project.godot`` (St. Operators: ``game/``) is imported with ``settings.godot`` and
    ``--headless --path <project> --import``, so the game sees the new files. Without a Godot path or a
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import bpy
+from mathutils import Matrix
 
 from ..core import hooks as hooks_module
 from ..core import open_model as open_model_module
@@ -57,6 +59,7 @@ GODOT_TIMEOUT = 600  # seconds; a cold Godot start plus the game's files is far 
 GODOT_PROJECT_FILE = "project.godot"  # where Godot's project file sits inside the game project
 GODOT_DONE = "Godot imported the game project."
 SKIPPED_FOLDERS = (".", "_")  # tool and cache folders; a game copy inside one is not the game's Godot project
+MOVE_TOLERANCE = 1e-4  # the game's own threshold for "this gun was moved"
 HOW_TO = (
     "Move the gun into place in the stage (Show on person), then click: Kittens asks first, then writes the gun's "
     "source, its model and its icon into the game and adds it to hand_edited.txt. Godot imports it afterwards."
@@ -79,25 +82,18 @@ class SavePlan:
 
 @dataclass
 class SaveResult:
-    """What one save did: the fit copy the hook read, its result, the game's own lines and the Godot note."""
+    """What one save did: the gun, the fit copy the hook read, the game's own lines and the Godot note."""
 
     gun: str
-    stage: Path
     copy: Path
-    hook: object  # hooks.HookResult of the apply
+    moved: bool  # False when the stage had nothing moved and the game stayed as it was
     changed: tuple[str, ...]
     godot: str
-    files: tuple[Path, ...]
 
     @property
     def imported(self) -> bool:
         """Whether Godot imported the game project after the save."""
         return self.godot == GODOT_DONE
-
-    @property
-    def moved(self) -> bool:
-        """Whether the game changed a gun; a click on a stage where nothing was moved changes nothing."""
-        return not any(line.startswith("NOTHING MOVED") for line in self.changed)
 
     def summary(self) -> str:
         """The line the button reports: what was written, and whether Godot imported it."""
@@ -180,6 +176,47 @@ def _visible(obj) -> bool:
         return not obj.hide_get() and not obj.hide_viewport
     except RuntimeError:  # not in a view layer (a library object): the flag is all there is
         return not obj.hide_viewport
+
+
+def moved_guns(scene) -> list[str]:
+    """The names of the stage's visible guns whose place differs from their ``fit_start`` (the game's own rule).
+
+    A gun the stage script made carries ``fit_start``, the matrix it had when the stage was built; the game applies
+    only guns that moved away from it. A gun without that matrix says nothing about a move, so it never counts here.
+    Hidden guns are left out: they are the ones the user did not choose.
+    """
+    names = []
+    for obj in stage_guns(scene):
+        if _visible(obj) and _moved(obj):
+            names.append(stage_gun_name(obj))
+    return sorted(dict.fromkeys(names))
+
+
+def _moved(obj) -> bool:
+    """Whether ``obj``'s world matrix differs from its stored ``fit_start`` by more than the game allows."""
+    raw = list(obj.get("fit_start") or [])
+    if len(raw) != 16:
+        return False
+    start = Matrix([raw[index : index + 4] for index in range(0, 16, 4)])
+    return any(
+        abs(a - b) > MOVE_TOLERANCE
+        for row_now, row_start in zip(obj.matrix_world, start)
+        for a, b in zip(row_now, row_start)
+    )
+
+
+def check_one_fit(scene, gun: str) -> None:
+    """Refuse a save when another visible gun of the stage was moved too.
+
+    The confirming window names the files of one gun and the game changes every gun that moved, so two moved guns
+    would write files the window never named. Raises :class:`FitSaveError` with what to do instead.
+    """
+    others = [name for name in moved_guns(scene) if name != gun]
+    if others:
+        raise FitSaveError(
+            f"Another gun of this stage was moved too ({', '.join(others)}). Kittens saves one fit at a time: "
+            "undo that move (Ctrl+Z) and click again."
+        )
 
 
 # --- what saving would write ---------------------------------------------------------------------------------------
@@ -350,17 +387,18 @@ def _restore_hidden(state) -> None:
 def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) -> SaveResult:
     """Save the fit of ``gun`` into the game through the profile's ``fit_apply`` hook, then let Godot import it.
 
-    Raises :class:`FitSaveError` with the hook's own message when the profile cannot apply a fit or the hook fails;
-    then nothing in the game changed. ``out_dir`` is the temp folder for the fit copy (a new one when None).
-    ``importer`` replaces :func:`godot_import` (the tests pass a recorder).
+    Raises :class:`FitSaveError` with the hook's own message when the profile cannot apply a fit, the hook fails or
+    another gun of the stage was moved too; then nothing in the game changed. ``out_dir`` is the temp folder for the
+    fit copy (a new one when None). ``importer`` replaces :func:`godot_import` (the tests pass a recorder).
     """
     stage = Path(bpy.data.filepath) if bpy.data.filepath else None
     if stage is None:
         raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")
-    plan = plan_files(gun, profile, settings, stage)
     if not hooks_module.supported(profile, HOOK):
         # Ask the core for its message, so a profile without the hook says why in the core's own words.
         raise FitSaveError(hooks_module.fit_apply(profile, stage, settings=settings, save=True).message)
+    check_one_fit(bpy.context.scene, gun)
+    plan_files(gun, profile, settings, stage)  # fail early when the game has no model or source for this gun
     out = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="kittens_fit_save_"))
     out.mkdir(parents=True, exist_ok=True)
     copy = save_fit_copy(out)
@@ -368,20 +406,13 @@ def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) 
     if not result.ok:
         raise FitSaveError(result.message)
     changed = changed_lines(result)
-    if any(line.startswith("NOTHING MOVED") for line in changed):
+    moved = not any(line.startswith("NOTHING MOVED") for line in changed)
+    if moved:
+        godot = _godot_note(settings, settings.game_project_path, importer)
+    else:
         # The game wrote nothing; importing the game project would only cost a Godot start.
         godot = "Nothing was moved in the stage, so Kittens did not import the game."
-    else:
-        godot = _godot_note(settings, settings.game_project_path, importer)
-    return SaveResult(
-        gun=gun,
-        stage=stage,
-        copy=copy,
-        hook=result,
-        changed=changed,
-        godot=godot,
-        files=plan.files,
-    )
+    return SaveResult(gun=gun, copy=copy, moved=moved, changed=changed, godot=godot)
 
 
 def changed_lines(result) -> tuple[str, ...]:
@@ -489,12 +520,14 @@ def godot_import(settings, game, runner=None) -> str:
 
 def current_plan(scene=None):
     """Return the plan for the gun the button would save, or raise :class:`FitSaveError` with what is missing."""
+    scene = scene if scene is not None else bpy.context.scene
     profile, settings, problem = active_setup()
     if problem:
         raise FitSaveError(problem)
-    gun, _gun_object, problem = current_gun(scene if scene is not None else bpy.context.scene)
+    gun, _gun_object, problem = current_gun(scene)
     if problem:
         raise FitSaveError(problem)
+    check_one_fit(scene, gun)
     stage = Path(bpy.data.filepath) if bpy.data.filepath else None
     if stage is None:
         raise FitSaveError("Save the fitting stage first: Kittens needs a .blend to apply the fit to.")

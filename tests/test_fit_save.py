@@ -10,9 +10,10 @@ saved is proven to arrive.
 
 Godot is never started by the save itself: it takes an ``importer``, and the tests check the command – which must
 name the folder that holds ``project.godot``, St. Operators: ``game/`` – and the notes against recorders. One test
-starts the real Godot console on a throw-away project, one checks the real game's Godot folder, and one builds the
-real guns stage, hides the other guns like the button and saves a copy of it. Those three are skipped without the
-game and the Godot console in ``modeler.local.json``.
+starts the real Godot console on a throw-away project and one checks the real game's Godot folder. The last test
+builds the real guns stage, hides the other guns like the button and saves it with the real ``fit_apply.py`` and the
+real export on a temp game – the defect the verification found, end to end. Those three are skipped without the game
+and the Godot console in ``modeler.local.json``.
 """
 
 import contextlib
@@ -344,6 +345,42 @@ def _stage_gun_names(stage: Path) -> list[str]:
     return sorted(name[4:] for name in names if name.startswith("gun_"))
 
 
+def _temp_game(real_game: Path, gun_name: str) -> Path:
+    """A temp game with only what the real apply needs for one gun: its scripts, the source and the output folders."""
+    temp = _folder("save_real_game")
+    scripts = temp / "tools" / "models"
+    (scripts / "blend").mkdir(parents=True)
+    for name in ("fit_apply.py", "build_guns.py", "bake_blend.py", "gunkit.py", "guns.py"):
+        source = real_game / "tools" / "models" / name
+        if source.is_file():
+            shutil.copyfile(source, scripts / name)
+    shutil.copyfile(real_game / "tools" / "models" / "hand_edited.txt", scripts / "hand_edited.txt")
+    shutil.copyfile(
+        real_game / "tools" / "models" / "blend" / f"{gun_name}.blend", scripts / "blend" / f"{gun_name}.blend"
+    )
+    module = real_game / "game" / "modules" / "shooter"
+    weapons = temp / "game" / "modules" / "shooter" / "models" / "weapons"
+    icons = temp / "game" / "modules" / "shooter" / "icons" / "weapons"
+    weapons.mkdir(parents=True)
+    icons.mkdir(parents=True)
+    # Like the game: the model and its icon are already there, and the apply writes them again.
+    if (module / "models" / "weapons" / f"{gun_name}.glb").is_file():
+        shutil.copyfile(module / "models" / "weapons" / f"{gun_name}.glb", weapons / f"{gun_name}.glb")
+    if (module / "icons" / "weapons" / f"{gun_name}.png").is_file():
+        shutil.copyfile(module / "icons" / "weapons" / f"{gun_name}.png", icons / f"{gun_name}.png")
+    return temp
+
+
+def _git_status(folder: Path) -> str:
+    """``git status --porcelain`` of a repository, to prove the real game did not change."""
+    try:
+        return subprocess.run(
+            ["git", "-C", str(folder), "status", "--porcelain"], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return "no git"
+
+
 def _probe(copy: Path) -> dict:
     """Open ``copy`` in a background Blender and report its hidden objects and its moved guns."""
     out = copy.parent / "probe.json"
@@ -575,6 +612,42 @@ def test_a_click_without_a_move_changes_nothing_in_the_game():
     assert bpy.data.filepath == str(stage)
 
 
+def test_two_moved_guns_are_refused():
+    """The window names one gun's files and the game changes every moved gun: two moved guns need two saves."""
+    game = _stand_in_game("save_two")
+    _open_stage("save_two")
+    scene = bpy.context.scene
+    scene.objects["gun_alpha"].location = MOVED
+    scene.objects["gun_beta"].location = MOVED
+    bpy.context.view_layer.update()
+    assert fit_save.moved_guns(scene) == ["alpha", "beta"], fit_save.moved_guns(scene)
+    before = _snapshot(game)
+    profile = profiles_module.load("st_operators")
+    settings = settings_module.Settings(game_project=str(game), profile="st_operators")
+
+    try:
+        fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_two_out"))
+    except fit_save.FitSaveError as error:
+        assert "one fit at a time" in str(error) and "beta" in str(error), error
+    else:
+        raise AssertionError("two moved guns were saved without naming both")
+    assert _snapshot(game) == before, "the refused save wrote into the game"
+
+    button = Button(FakeLayout([]))
+    dialogs = DialogManager()
+    with _active_settings(game, "st_operators"):
+        kittens = helpers.kittens()
+        kittens.register()
+        try:
+            scene.kittens_fit_gun = GUN  # the Gun list names the gun; both guns are visible and moved
+            context = types.SimpleNamespace(scene=scene, window_manager=dialogs)
+            assert button.invoke(context, None) == {"CANCELLED"}, "the window opened with an incomplete file list"
+        finally:
+            kittens.unregister()
+    assert dialogs.dialogs == [], dialogs.dialogs
+    assert button.reports and "one fit at a time" in button.reports[-1][1], button.reports
+
+
 def test_several_visible_guns_need_the_list():
     game = _stand_in_game("save_several")
     _open_stage("save_several")
@@ -734,11 +807,12 @@ def test_the_real_game_godot_project_is_found():
     assert project == game or project.parent == game, project
 
 
-def test_the_real_stage_copy_hides_nothing_and_only_the_moved_gun_differs():
-    """Game-dependent: the real guns stage, still hidden like the button leaves it, goes through the copy.
+def test_the_real_stage_saves_only_the_moved_gun():
+    """Game-dependent end to end: the real stage, the real ``fit_apply.py`` and the real export, on a temp game.
 
-    This is the defect the verification found: the copy must hold nothing hidden, and only the gun the user moved
-    may differ from its ``fit_start``. It does not run the game's apply script, which would write into the game.
+    This is what the verification failed: the copy must hold nothing hidden, and only the gun the user moved may
+    differ from its ``fit_start``. The apply runs on a temp game that holds only what it needs for that one gun –
+    the game's scripts, the gun's source and the output folders – so the real game stays untouched.
     """
     local = _local()
     game = local.game_project_path
@@ -751,7 +825,15 @@ def test_the_real_stage_copy_hides_nothing_and_only_the_moved_gun_differs():
             helpers.skip("the game's test person .blend is not on this machine")
         assert built.ok, f"{built.message}\n{built.log}"
     stage = built.outputs[0]
-    gun_name = _stage_gun_names(stage)[0]
+    with_source = [
+        name
+        for name in _stage_gun_names(stage)
+        if (game / "tools" / "models" / "blend" / f"{name}.blend").is_file()
+    ]
+    if not with_source:
+        helpers.skip("no gun of the stage has its source .blend on this machine")
+    gun_name = "pistol_45" if "pistol_45" in with_source else with_source[0]
+
     fit_pick.show_stage(stage, gun_name, profile)  # hides every other gun and person, as the button does
     scene = bpy.context.scene
     scene.objects[f"gun_{gun_name}"].location.z += 0.01  # moved by hand, not saved
@@ -759,11 +841,34 @@ def test_the_real_stage_copy_hides_nothing_and_only_the_moved_gun_differs():
     assert _hidden(scene), "the stage hides nothing; this test would prove nothing"
 
     copy = fit_save.save_fit_copy(_folder("save_real_copy"))
-
     assert _hidden(scene), "the open stage lost its hidden objects"
     report = _probe(copy)
     assert report["hidden"] == [], report["hidden"]
     assert report["moved"] == [gun_name], report["moved"]
+
+    temp = _temp_game(game, gun_name)
+    status_before = _git_status(game)
+    imported = []
+    settings = settings_module.Settings(game_project=str(temp), profile="st_operators")
+    result = fit_save.save_into_game(
+        gun_name,
+        profile,
+        settings,
+        out_dir=_folder("save_real_out"),
+        importer=lambda *_args: imported.append(_args) or fit_save.GODOT_DONE,
+    )
+    assert result.moved, result.changed
+    weapons = temp / "game/modules/shooter/models/weapons"
+    icons = temp / "game/modules/shooter/icons/weapons"
+    assert (weapons / f"{gun_name}.glb").is_file(), f"the real apply wrote no model\n{result.changed}"
+    assert (icons / f"{gun_name}.png").is_file(), "the real apply wrote no icon"
+    assert gun_name in [line.strip() for line in _lines(temp / "tools/models/hand_edited.txt")]
+    assert [path.name for path in weapons.iterdir()] == [f"{gun_name}.glb"], (
+        "the real apply wrote another gun too: " + ", ".join(path.name for path in weapons.iterdir())
+    )
+    assert any(line.startswith(f"GUN {gun_name}") for line in result.changed), result.changed
+    assert imported and imported[0][1] == temp, "Godot must be asked after the apply"
+    assert _git_status(game) == status_before, "the real game changed"
 
 
 if __name__ == "__main__":
