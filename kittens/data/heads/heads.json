@@ -1,0 +1,21 @@
+{
+  "about": "Kittens' head presets (KIT-69). Each number changes the head in the frame of the person's Head bone, from 0 (no change) up to +-0.3: width, depth and height scale the head (0.1 = 10 % more), jaw widens the lower face, chin pushes the chin forward, crown raises the top of the head. Pictures: make_pictures.py.",
+  "heads": [
+    {"id": "round", "name": "Round", "picture": "round.png", "description": "Wider and shorter, soft chin",
+     "shape": {"width": 0.08, "depth": 0.02, "height": -0.06, "jaw": 0.05, "chin": -0.15, "crown": -0.1}},
+    {"id": "long", "name": "Long", "picture": "long.png", "description": "Narrow and tall, longer chin",
+     "shape": {"width": -0.06, "height": 0.1, "jaw": -0.05, "chin": 0.1, "crown": 0.05}},
+    {"id": "square_jaw", "name": "Square jaw", "picture": "square_jaw.png", "description": "Broad lower face",
+     "shape": {"width": 0.05, "jaw": 0.2, "chin": 0.05, "crown": -0.05}},
+    {"id": "narrow", "name": "Narrow", "picture": "narrow.png", "description": "Slim face, small jaw",
+     "shape": {"width": -0.1, "depth": 0.03, "jaw": -0.1, "chin": 0.05}},
+    {"id": "strong_chin", "name": "Strong chin", "picture": "strong_chin.png", "description": "Chin and jaw forward",
+     "shape": {"jaw": 0.08, "chin": 0.3}},
+    {"id": "soft_chin", "name": "Soft chin", "picture": "soft_chin.png", "description": "Chin back, narrow jaw",
+     "shape": {"jaw": -0.05, "chin": -0.25}},
+    {"id": "high_crown", "name": "High crown", "picture": "high_crown.png", "description": "Taller top of the head",
+     "shape": {"depth": 0.05, "crown": 0.25}},
+    {"id": "flat_back", "name": "Flat back", "picture": "flat_back.png", "description": "Shorter from front to back",
+     "shape": {"width": 0.04, "depth": -0.1, "crown": 0.05}}
+  ]
+}
