@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fit hooks: the core asks the active profile to build a fitting stage, show a fit in motion, or apply a fit (KIT-31).
+"""Profile hooks: the core asks the active profile to build a fitting stage, show a fit in motion, apply a fit
+(KIT-31), or save a person into the game (KIT-74).
 
 A profile names its hook scripts in ``hooks`` (``MODELER.md``, "Profile file"): hook name -> a Python file relative
 to the profile's root. That file defines a function with the hook's name; the function takes one
@@ -27,10 +28,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 FIT_HOOKS = ("fit_stage", "fit_motion", "fit_apply")
+PERSON_HOOKS = ("person_save",)
+HOOKS = FIT_HOOKS + PERSON_HOOKS  # every hook name a profile may name in ``hooks``
 WHAT = {
     "fit_stage": "building a fitting stage",
     "fit_motion": "showing a fit in motion",
     "fit_apply": "applying a fit",
+    "person_save": "saving a person into the game",
 }
 RUNNER = Path(__file__).with_name("hook_runner.py")
 
@@ -63,8 +67,9 @@ class FitRequest:
     """One call of a hook, handed to the profile's hook function.
 
     ``target`` says what to work on and depends on the hook: the stage kind for ``fit_stage`` (e.g. "guns"), the
-    pieces for ``fit_motion``, the stage file for ``fit_apply``. ``out_dir`` is a temp folder for the hook's files;
-    ``save`` is True only when the user saves, so only then may a hook write into the game project.
+    pieces for ``fit_motion``, the stage file for ``fit_apply``, the person's ``.blend`` copy for ``person_save``.
+    ``out_dir`` is a temp folder for the hook's files; ``save`` is True only when the user saves, so only then may a
+    hook write into the game project.
     """
 
     hook: str
@@ -175,10 +180,23 @@ def fit_apply(profile, stage, *, settings=None, save=False, out_dir=None, **opti
     return call("fit_apply", profile, stage, settings=settings, out_dir=out_dir, save=save, options=options)
 
 
+def person_save(profile, person, *, settings=None, save=False, out_dir=None, **options) -> HookResult:
+    """Ask the profile to write the person in ``person`` (a ``.blend`` copy of the open file) into the game.
+
+    The hook decides where the game wants a person: its editable source, its ``.glb`` and a record of the person's
+    choices (head, hair, beard, skin – option ``choices``, kind -> name or None) that the game's rebuild can read.
+    Option ``name`` is the person's model name. With ``save=True`` (the user saves) the hook writes and lists the
+    files in ``outputs``; without it the hook writes nothing and lists the files it would write, so the tool can
+    ask first. Same rules as the fit hooks: a profile without the hook gives "not supported", a broken hook
+    "failed", never an exception.
+    """
+    return call("person_save", profile, person, settings=settings, out_dir=out_dir, save=save, options=options)
+
+
 def call(name, profile, target, *, settings=None, out_dir=None, save=False, options=None) -> HookResult:
     """Run the profile's hook ``name`` and return its :class:`HookResult`; never raises for a missing hook."""
-    if name not in FIT_HOOKS:
-        raise ValueError(f"unknown fit hook {name!r}; known: {', '.join(FIT_HOOKS)}")
+    if name not in HOOKS:
+        raise ValueError(f"unknown hook {name!r}; known: {', '.join(HOOKS)}")
     what = WHAT[name]
     if profile is None:
         return HookResult(NOT_SUPPORTED, f"No profile is active, so {what} is not supported.")
