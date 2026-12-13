@@ -17,6 +17,7 @@ and the Godot console in ``modeler.local.json``.
 """
 
 import contextlib
+import hashlib
 import importlib
 import json
 import os
@@ -53,13 +54,17 @@ MODEL = "game/modules/shooter/models/weapons/alpha.glb"
 ICON = "game/modules/shooter/icons/weapons/alpha.png"
 
 # A stand-in game's tools/models/fit_apply.py: it reads the stage copy as the real script does – nothing may be
-# hidden, only the moved guns are applied – and writes what the real script writes.
+# hidden, only the moved guns are applied – and writes what the real script writes. Like the real script it then
+# makes the stage it ran on its new start: a saved gun's origin goes to its new grip (here a fixed place in the gun),
+# its fit_start becomes that place, and the stage – the copy – is saved (KIT-67).
 GAME_APPLY = '''
 import json
 import os
 
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
+
+GRIP = Vector((0.0, 0.0, -0.05))  # where the stand-in "reads" the new grip, in the gun's frame
 
 
 def hidden(obj):
@@ -96,8 +101,12 @@ for gun in sorted((obj for obj in bpy.context.scene.objects if obj.get("fit_gun"
         with open(path, "w", encoding="utf-8") as file:
             file.write("written by the stand-in fit_apply.py")
         print("WROTE", path)
-    applied.append({"gun": name, "location": list(gun.location)})
-    print("GUN", name, "moved")
+    move = (matrix(list(gun["fit_start"])).inverted() @ gun.matrix_world).translation
+    applied.append({"gun": name, "location": list(gun.location), "move": list(move)})
+    print("GUN", name, "moved by", tuple(round(value, 3) for value in move))
+    gun.matrix_world = gun.matrix_world @ Matrix.Translation(GRIP)  # the origin to the new grip
+    bpy.context.view_layer.update()
+    gun["fit_start"] = [value for row in gun.matrix_world for value in row]
 hand_edited = os.path.join(HERE, "hand_edited.txt")
 with open(hand_edited, encoding="utf-8") as file:
     listed = [line.split("#")[0].strip() for line in file.read().splitlines()]
@@ -109,6 +118,8 @@ with open(os.path.join(HERE, "applied.json"), "w", encoding="utf-8") as file:
     json.dump({"stage": bpy.data.filepath, "guns": applied}, file)
 if not applied:
     print("NOTHING MOVED")
+else:
+    bpy.ops.wm.save_mainfile()  # the stage with the new starting points, as the real script saves it
 '''
 
 # A background Blender opens a saved stage copy and reports what the game's script gates on: hidden objects, and
@@ -375,6 +386,18 @@ def _snapshot(folder: Path) -> dict:
         str(path.relative_to(folder)): _stamp(path)
         for path in folder.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+def _hashes(folder: Path) -> dict:
+    """Every file under ``folder`` with the hash of its bytes, to prove nothing in a game changed byte for byte.
+
+    The stand-in's own record of its run (``applied.json``) is no game file and is left out.
+    """
+    return {
+        str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts and path.name != "applied.json"
     }
 
 
@@ -691,7 +714,11 @@ def test_the_game_gets_the_source_model_and_icon_then_godot_imports():
     assert any(line.startswith(f"GUN {GUN}") for line in result.changed), result.changed
     assert bpy.data.filepath == str(stage), "the open file was replaced or saved"
     assert _stamp(stage) == before_stage, "the stage file on disk changed"
-    assert (scene.objects["gun_alpha"].location - Vector(MOVED)).length < 1e-6, "the unsaved fit was lost"
+    # The unsaved fit is kept, and the open stage took the game's new start (KIT-67): the stand-in moved the gun's
+    # origin to its grip, 5 cm down in the gun's frame.
+    assert (scene.objects["gun_alpha"].location - (Vector(MOVED) + Vector((0.0, 0.0, -0.05)))).length < 1e-5, (
+        "the unsaved fit was lost, or the stage did not take the game's new start"
+    )
     assert "gun_beta" in _hidden(scene), "the open stage lost its hidden gun"
 
 
@@ -714,6 +741,62 @@ def test_the_button_saves_the_fit_of_the_only_visible_gun():
     assert (game / "tools" / "models" / "applied.json").is_file(), "the apply hook did not run"
     assert GUN in [line.strip() for line in _lines(game / "tools" / "models" / "hand_edited.txt")]
     assert bpy.data.filepath == str(stage)
+
+
+def test_a_second_save_without_a_move_changes_nothing():
+    """KIT-67: after a save the open stage is the new start, so a second click without a move writes nothing.
+
+    The stand-in game moves the saved gun's origin to its new grip and stores that as ``fit_start`` in the copy, as
+    the real script does; the open stage must follow without moving what the user sees, and Reset returns there.
+    """
+    game = _stand_in_game("save_twice")
+    stage = _open_stage("save_twice")
+    scene = bpy.context.scene
+    _hide_beta(scene)
+    rig, grip, constraint = _hands_on_alpha(scene)
+    gun = scene.objects["gun_alpha"]
+    gun.location.z += 0.03  # moved by hand after Drag into place, not saved
+    bpy.context.view_layer.update()
+    seen_gun = gun.matrix_world.translation.copy()
+    seen_grip = grip.matrix_world.copy()
+    stage_before = _stamp(stage)
+    profile = profiles_module.load("st_operators")
+    settings = settings_module.Settings(game_project=str(game), profile="st_operators")
+    imported = []
+
+    def importer(*args):
+        imported.append(args)
+        return fit_save.GODOT_DONE
+
+    first = fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_twice_1"), importer=importer)
+    assert first.moved and first.followed, (first.changed, first.followed)
+    assert any(line.startswith("GUN alpha moved by (0.0, 0.0, 0.03)") for line in first.changed), first.changed
+    # The open gun starts where the game left it: origin at the new grip, fit_start equal to its place now.
+    start = Vector(list(gun["fit_start"])[3::4][:3])
+    assert (start - gun.matrix_world.translation).length < 1e-5, (start, gun.matrix_world.translation)
+    assert (gun.matrix_world.translation - (seen_gun + Vector((0.0, 0.0, -0.05)))).length < 1e-5, "origin not moved"
+    # Nothing the user sees moved: the marker and the hand holding it stay put, and the hand still follows.
+    assert all(
+        abs(a - b) < 1e-5 for row_a, row_b in zip(grip.matrix_world, seen_grip) for a, b in zip(row_a, row_b)
+    ), "the Grip marker moved when the stage took its new start"
+    assert not constraint.mute and constraint.target is not None, "the hand stopped following"
+    assert fit_drag.reset(scene) == 0, "Reset does not return to the fit just saved"
+    assert _stamp(stage) == stage_before, "the save wrote the stage file on disk"
+
+    before = _hashes(game)
+    second = fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_twice_2"), importer=importer)
+    assert not second.moved, second.changed
+    assert second.summary() == "Nothing was moved in the stage, so the game did not change.", second.summary()
+    assert _hashes(game) == before, "the second click changed the game"
+    assert len(imported) == 1, "Godot was started for a save that changed nothing"
+
+    gun.location.x += 0.01  # a further move after the first save
+    bpy.context.view_layer.update()
+    third = fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_twice_3"), importer=importer)
+    assert third.moved, third.changed
+    assert any(line.startswith("GUN alpha moved by (0.01, 0.0, 0.0)") for line in third.changed), (
+        "the further move was not saved as only that move: " + "; ".join(third.changed)
+    )
 
 
 def test_a_click_without_a_move_changes_nothing_in_the_game():
@@ -1053,6 +1136,87 @@ def test_the_real_stage_saves_a_gun_moved_after_drag_into_place():
     assert 0.025 < grip.length < 0.035, f"the grip moved {grip.length * 1000:.1f} mm, not about 30 mm: {line}"
     assert all(not item.mute for item in fit_drag.follow_constraints(scene)), "the open stage let its hands go"
     assert _git_status(game) == status_before, "the real game changed"
+
+
+def test_the_real_stage_saves_a_fit_once():
+    """KIT-67 on the real stage: save a dragged gun, save again without a move – the second click changes nothing.
+
+    Then a further 1 cm move is saved as only that move, Reset returns to the saved fit, and the stage saved to disk
+    agrees with the game (no gun differs from its ``fit_start``).
+    """
+    local = _local()
+    game = local.game_project_path
+    if game is None or not (game / "tools" / "models" / "fit_stage.py").is_file():
+        helpers.skip("no St. Operators game project in modeler.local.json")
+    profile = profiles_module.load("st_operators")
+    built = hooks.fit_stage(profile, "guns", settings=local, out_dir=_folder("twice_real_stage"))
+    if not built.ok:
+        if "No such file" in built.log and "person" in built.log.lower():
+            helpers.skip("the game's test person .blend is not on this machine")
+        assert built.ok, f"{built.message}\n{built.log}"
+    stage = built.outputs[0]
+    with_source = [
+        name
+        for name in _stage_gun_names(stage)
+        if (game / "tools" / "models" / "blend" / f"{name}.blend").is_file()
+    ]
+    if not with_source:
+        helpers.skip("no gun of the stage has its source .blend on this machine")
+    gun_name = "pistol_45" if "pistol_45" in with_source else with_source[0]
+    glb = game / "game" / "modules" / "shooter" / "models" / "weapons" / f"{gun_name}.glb"
+    if not glb.is_file():
+        helpers.skip(f"the game has no {glb.name} to read the markers from")
+
+    view = fit_pick.show_stage(stage, gun_name, profile, glb)
+    scene = bpy.context.scene
+    setup = fit_drag.prepare(view.gun, profile, scene)
+    assert setup.hands, "Drag into place linked no hand; this test would prove nothing"
+    view.gun.location.z += 0.03
+    bpy.context.view_layer.update()
+    markers_seen = {marker.name: marker.matrix_world.copy() for marker in setup.markers}
+
+    temp = _temp_game(game, gun_name, "twice_real_game")
+    status_before = _git_status(game)
+    settings = settings_module.Settings(game_project=str(temp), profile="st_operators")
+    done = lambda *_args: fit_save.GODOT_DONE  # noqa: E731 - Godot is not what this test checks
+
+    first = fit_save.save_into_game(gun_name, profile, settings, out_dir=_folder("twice_real_1"), importer=done)
+    assert first.moved and first.followed, (first.changed, first.followed)
+    assert 0.025 < _grip_move(first, gun_name) < 0.035, first.changed
+    for marker in setup.markers:
+        assert all(
+            abs(a - b) < 1e-4
+            for row_a, row_b in zip(marker.matrix_world, markers_seen[marker.name])
+            for a, b in zip(row_a, row_b)
+        ), f"{marker.name} moved when the stage took its new start"
+    assert all(not item.mute for item in fit_drag.follow_constraints(scene)), "the hands stopped following"
+    assert fit_drag.reset(scene) == 0, "Reset does not return to the fit just saved"
+
+    before = _hashes(temp)
+    second = fit_save.save_into_game(gun_name, profile, settings, out_dir=_folder("twice_real_2"), importer=done)
+    assert not second.moved, second.changed
+    assert _hashes(temp) == before, "the second click changed the game"
+
+    view.gun.location.z += 0.01
+    bpy.context.view_layer.update()
+    third = fit_save.save_into_game(gun_name, profile, settings, out_dir=_folder("twice_real_3"), importer=done)
+    assert third.moved, third.changed
+    assert 0.007 < _grip_move(third, gun_name) < 0.013, f"not only the further 1 cm: {third.changed}"
+
+    bpy.ops.wm.save_mainfile()  # the user saves the stage itself
+    report = _probe(Path(bpy.data.filepath))
+    # Only the saved gun is asked: the stage hides the other guns, and a hidden gun is not evaluated in the file, so
+    # the probe takes those for moved whatever this ticket does (the copies Kittens writes show everything).
+    assert gun_name not in report["moved"], f"the stage on disk disagrees with the game about {gun_name}: {report}"
+    assert _git_status(game) == status_before, "the real game changed"
+
+
+def _grip_move(result, gun_name: str) -> float:
+    """How far the game's ``GUN`` line says the grip moved, in metres."""
+    line = next((line for line in result.changed if line.startswith(f"GUN {gun_name}")), "")
+    match = re.search(r"grip moved by \(([^)]*)\)", line)
+    assert match, result.changed
+    return Vector([float(value) for value in match.group(1).split(",")]).length
 
 
 if __name__ == "__main__":
