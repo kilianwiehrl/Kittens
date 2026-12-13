@@ -47,6 +47,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-13 | **A head is the head and face shape on the same MPFB body** (KIT-69): no separate head mesh, so there is no neck seam and the skeleton is unchanged. |
 | 2026-12-13 | Hair is **trimmed for good** to fit under the tightest helmet the person wears, not hidden per helmet, because hiding would need a game change (KIT-71). |
 | 2026-12-13 | **A person goes into the game through the profile hook `person_save`** (KIT-74), with the same rules as the fit hooks (no hook: "not supported", a broken hook: "failed", never an exception). The **Save person into game** button (panel box "Person") asks the hook first without `save` – it writes nothing and lists the files – and shows them; on OK it writes a `.blend` copy of the open file (unsaved changes included, the open file stays as it is) and calls the hook with `save=True`. The person's model name is the model Kittens opened, else the open `.blend`. The hook writes the editable source, the `.glb` and a **choices record** (head, hair, beard, skin, eyebrow; null = none) the game's rebuild can read, because the rebuild makes the person anew from MPFB and would otherwise drop what the user chose. The export runs in a background Blender into a temp folder with the game read-only; only a finished export is copied into the game. |
+| 2026-12-13 | Facial hair moves with the person's **Head** bone: the Mixamo skeleton has no jaw bone, so KIT-38's "moves with the jaw" means the head (KIT-72). |
 
 ## Public repository rules
 
