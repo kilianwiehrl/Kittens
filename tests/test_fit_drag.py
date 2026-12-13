@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """KIT-35: "Drag into place" makes the gun and its markers draggable, the hands follow them, Reset returns.
 
-Everything runs on a stand-in fitting stage that the test builds itself: a small armature with Mixamo hand bones,
-a gun called ``gun_alpha`` and its marker empties ``Muzzle``, ``Grip`` and ``Support``, all in this Blender. Nothing
-depends on the game project or on the St. Operators stage, so the checks work on any machine.
+Everything runs on a stand-in fitting stage that the test builds itself: a small armature built like a Mixamo rig
+(connected hand bones on bent arm chains), a gun called ``gun_alpha`` and its marker empties ``Muzzle``, ``Grip``
+and ``Support``, all in this Blender. Nothing depends on the game project or on the St. Operators stage, so the
+checks work on any machine.
 """
 
 import contextlib
@@ -36,7 +37,12 @@ SUPPORT_AT = Vector((-0.20, 0.45, 1.05))  # 5 cm from the left hand's bone head
 MUZZLE_AT = Vector((0.90, 0.60, 1.05))
 RIGHT_HAND = Vector((0.20, 0.40, 1.05))
 LEFT_HAND = Vector((-0.20, 0.40, 1.05))
-FAR_HAND = Vector((1.60, 0.40, 1.05))  # well beyond fit_drag.REACH from every marker
+HAND_LENGTH = 0.15
+RIGHT_ELBOW = Vector((0.34, 0.70, 0.95))  # a bent arm chain, as the aim pose has
+LEFT_ELBOW = Vector((-0.34, 0.70, 0.95))
+RIGHT_SHOULDER = Vector((0.20, 0.90, 1.05))
+LEFT_SHOULDER = Vector((-0.20, 0.90, 1.05))
+FAR_SHIFT = Vector((-1.60, 0.0, 0.0))  # the whole left arm stands away, well beyond fit_drag.REACH
 MARKERS = {"muzzle": "Muzzle", "grip": "Grip", "support": "Support", "magazine": "Magazine"}
 
 
@@ -78,11 +84,14 @@ def _profile(forward="+X", markers=None, name="Drag stand-in"):
     )
 
 
-def _stage(left_hand_far=False):
+def _stage(left_hand_far=False, support=True, grip_at=GRIP_AT):
     """Build the stand-in fitting stage and return its gun: a rigged person in the aiming pose, the gun in its hands.
 
-    The right hand's bone head sits 5 cm from the ``Grip`` marker and the left one 5 cm from ``Support``, as the
-    game's stage lines them up. ``left_hand_far`` moves the left hand out of the gun's reach.
+    The person is built like the Mixamo rig the real stage uses: the hand bones are **connected** to bent arm
+    chains (shoulder → arm → forearm → hand → finger), the left side first, as in that rig's bone order. The right
+    hand's bone head sits 5 cm from the ``Grip`` marker and the left one 5 cm from ``Support``. ``left_hand_far``
+    moves the left arm out of the gun's reach, ``support=False`` leaves the Support marker out (a one-handed gun),
+    and ``grip_at`` moves the Grip marker between the hands.
     """
     bpy.ops.wm.read_homefile(use_empty=True)
     scene = bpy.context.scene
@@ -90,19 +99,42 @@ def _stage(left_hand_far=False):
     person = bpy.context.object
     person.name = PERSON
     bones = person.data.edit_bones
-    root = bones[0]
-    root.name = "mixamorig:Hips"
-    root.head = (0.0, 0.0, 0.0)
-    root.tail = (0.0, 0.0, 1.0)
-    for side, head in (("Right", RIGHT_HAND), ("Left", FAR_HAND if left_hand_far else LEFT_HAND)):
+    hips = bones[0]
+    hips.name = "mixamorig:Hips"
+    hips.head = (0.0, 0.90, 1.00)
+    hips.tail = (0.0, 0.90, 1.20)
+    sides = (
+        ("Left", -1.0, LEFT_HAND, LEFT_ELBOW, LEFT_SHOULDER),
+        ("Right", 1.0, RIGHT_HAND, RIGHT_ELBOW, RIGHT_SHOULDER),
+    )
+    for side, sign, hand_at, elbow_at, shoulder_at in sides:
+        shift = FAR_SHIFT if side == "Left" and left_hand_far else Vector()
+        wrist = hand_at + shift
+        shoulder = shoulder_at + shift
+        shoulder_bone = bones.new(f"mixamorig:{side}Shoulder")
+        shoulder_bone.head = Vector((0.06 * sign, 0.90, 1.05)) + shift
+        shoulder_bone.tail = shoulder
+        shoulder_bone.parent = hips
+        arm = bones.new(f"mixamorig:{side}Arm")
+        arm.head = shoulder
+        arm.tail = elbow_at + shift
+        arm.parent = shoulder_bone
+        arm.use_connect = True
+        forearm = bones.new(f"mixamorig:{side}ForeArm")
+        forearm.head = elbow_at + shift
+        forearm.tail = wrist
+        forearm.parent = arm
+        forearm.use_connect = True
         hand = bones.new(f"mixamorig:{side}Hand")
-        hand.head = head
-        hand.tail = head + Vector((0.0, 0.15, 0.0))
-        hand.parent = root
+        hand.head = wrist
+        hand.tail = wrist + Vector((0.0, -HAND_LENGTH, 0.0))
+        hand.parent = forearm
+        hand.use_connect = True
         finger = bones.new(f"mixamorig:{side}HandIndex1")
-        finger.head = head + Vector((0.0, 0.15, 0.0))
-        finger.tail = head + Vector((0.0, 0.22, 0.0))
+        finger.head = hand.tail
+        finger.tail = hand.tail + Vector((0.0, -0.07, 0.0))
         finger.parent = hand
+        finger.use_connect = True
     bpy.ops.object.mode_set(mode="OBJECT")
 
     bpy.ops.mesh.primitive_cube_add(size=0.5, location=GUN_AT, rotation=(0.0, math.radians(10), math.radians(20)))
@@ -110,7 +142,10 @@ def _stage(left_hand_far=False):
     gun.name = GUN
     gun["fit_gun"] = "alpha"
     gun["fit_person"] = PERSON
-    for name, at in (("Muzzle", MUZZLE_AT), ("Grip", GRIP_AT), ("Support", SUPPORT_AT)):
+    placed = [("Muzzle", MUZZLE_AT), ("Grip", grip_at)]
+    if support:
+        placed.append(("Support", SUPPORT_AT))
+    for name, at in placed:
         empty = bpy.data.objects.new(name, None)
         empty.empty_display_type = "PLAIN_AXES"
         scene.collection.objects.link(empty)
@@ -121,19 +156,38 @@ def _stage(left_hand_far=False):
     return gun
 
 
+def _other_person(hand_at):
+    """A second person of the stage with one hand at ``hand_at``: not the gun's person, so it must not follow."""
+    bpy.ops.object.armature_add(enter_editmode=True, location=(0.0, 0.0, 0.0))
+    other = bpy.context.object
+    other.name = "person_beta"
+    bone = other.data.edit_bones[0]
+    bone.name = "mixamorig:RightHand"
+    bone.head = hand_at
+    bone.tail = hand_at + Vector((0.0, 0.15, 0.0))
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def _bone(name, side="Right"):
     """A pose bone of the stand-in person."""
     return bpy.data.objects[PERSON].pose.bones[f"mixamorig:{side}{name}"]
 
 
 def _head(side="Right", bone="Hand"):
-    """The world place of a hand bone's head (what the hand follows with)."""
+    """The world place of a hand bone's head (the wrist the arm bends at)."""
     armature = bpy.data.objects[PERSON]
     return armature.matrix_world @ armature.pose.bones[f"mixamorig:{side}{bone}"].head
 
 
+def _tail(side="Right", bone="Hand"):
+    """The world place of a hand bone's tail (what the IK holds on the marker)."""
+    armature = bpy.data.objects[PERSON]
+    return armature.matrix_world @ armature.pose.bones[f"mixamorig:{side}{bone}"].tail
+
+
 def _follow_constraints(bone):
-    return [item for item in bone.constraints if item.type == "CHILD_OF"]
+    """The IK constraints that make a hand's arm follow a marker."""
+    return [item for item in bone.constraints if item.type == "IK"]
 
 
 def _links(setup):
@@ -298,36 +352,44 @@ def test_the_only_shown_gun_of_the_stage_is_used():
 def test_the_hands_follow_the_gun_live():
     gun = _stage()
     right_before, left_before = _head("Right"), _head("Left")
+    right_tail, left_tail = _tail("Right"), _tail("Left")
     setup = fit_drag.prepare(gun, _profile())
     assert _links(setup) == {
         (PERSON, "mixamorig:RightHand"): "Grip",
         (PERSON, "mixamorig:LeftHand"): "Support",
     }, _links(setup)
     for armature, bone, marker in setup.hands:
-        assert _follow_constraints(bone), bone.name
-        assert bone.constraints[fit_drag.FOLLOW_PREFIX + marker.name].target is marker
+        constraints = _follow_constraints(bone)
+        assert len(constraints) == 1, bone.name
+        constraint = constraints[0]
+        assert constraint.name == fit_drag.FOLLOW_PREFIX + marker.name, constraint.name
+        assert constraint.chain_count == fit_drag.ARM_CHAIN, constraint.chain_count
+        assert constraint.target is not None, bone.name
+        assert constraint.target.name == fit_drag.REACH_PREFIX + marker.name, constraint.target.name
     # Linking changes nothing where the hands are: they keep the place the stage put them in.
     assert (_head("Right") - right_before).length < 1e-6, "the right hand jumped"
     assert (_head("Left") - left_before).length < 1e-6, "the left hand jumped"
+    assert (_tail("Right") - right_tail).length < 1e-6, "the right hand jumped"
+    assert (_tail("Left") - left_tail).length < 1e-6, "the left hand jumped"
 
-    moved = Vector((0.5, 0.0, 0.0))
+    moved = Vector((0.2, 0.0, 0.0))
     gun.location = gun.location + moved
     bpy.context.view_layer.update()
-    assert (_head("Right") - (right_before + moved)).length < 1e-5, "the right hand did not follow the gun"
-    assert (_head("Left") - (left_before + moved)).length < 1e-5, "the left hand did not follow the gun"
+    # The arms bend, and the hand tails stay on their targets, which moved with the gun.
+    assert (_tail("Right") - (right_tail + moved)).length < 1e-4, "the right hand did not follow the gun"
+    assert (_tail("Left") - (left_tail + moved)).length < 1e-4, "the left hand did not follow the gun"
+    assert (_head("Right") - right_before).length > 0.02, "the right arm did not bend"
+    assert (_head("Left") - left_before).length > 0.02, "the left arm did not bend"
     finger = _head("Right", "HandIndex1")
-    assert (finger - (RIGHT_HAND + moved + Vector((0.0, 0.15, 0.0)))).length < 1e-5, "the fingers left the hand"
+    assert (finger - (right_tail + moved)).length < 1e-4, "the fingers left the hand"
 
-    # A drag of the Grip marker alone moves the hand that holds the gun there, and only that one.
-    right_after, left_after = _head("Right"), _head("Left")
+    # A drag of the Grip marker alone bends the arm that holds the gun there, and only that one.
+    right_after, left_after = _tail("Right"), _tail("Left")
     grip = bpy.data.objects["Grip"]
-    before_drag = grip.matrix_world.translation.copy()
     grip.matrix_world = Matrix.Translation((0.0, 0.0, 0.2)) @ grip.matrix_world
     bpy.context.view_layer.update()
-    grip_moved = grip.matrix_world.translation - before_drag
-    assert (grip_moved - Vector((0.0, 0.0, 0.2))).length < 1e-5, grip_moved
-    assert (_head("Right") - right_after - grip_moved).length < 1e-5, "the hand left the Grip marker"
-    assert (_head("Left") - left_after).length < 1e-6, "the other hand moved with a marker it does not hold"
+    assert (_tail("Right") - (right_after + Vector((0.0, 0.0, 0.2)))).length < 1e-4, "the hand left the Grip marker"
+    assert (_tail("Left") - left_after).length < 1e-5, "the other hand moved with a marker it does not hold"
 
 
 def test_a_hand_out_of_reach_is_left_alone():
@@ -335,6 +397,26 @@ def test_a_hand_out_of_reach_is_left_alone():
     setup = fit_drag.prepare(gun, _profile())
     assert list(_links(setup)) == [(PERSON, "mixamorig:RightHand")], _links(setup)
     assert not _follow_constraints(_bone("Hand", "Left")), "a far hand must not follow a marker"
+
+
+def test_the_nearer_hand_takes_the_only_marker():
+    # A one-handed gun: the Grip sits between the hands, nearer the right one, which holds a pistol's grip.
+    gun = _stage(grip_at=Vector((0.02, 0.45, 1.05)), support=False)
+    setup = fit_drag.prepare(gun, _profile())
+    assert _links(setup) == {(PERSON, "mixamorig:RightHand"): "Grip"}, _links(setup)
+    assert not _follow_constraints(_bone("Hand", "Left")), "the farther left hand took the marker"
+
+
+def test_only_the_gun_persons_hands_follow():
+    gun = _stage()
+    _other_person(Vector((0.21, 0.46, 1.05)))  # another person's hand, 1 cm from Grip
+    setup = fit_drag.prepare(gun, _profile())
+    assert _links(setup) == {
+        (PERSON, "mixamorig:RightHand"): "Grip",
+        (PERSON, "mixamorig:LeftHand"): "Support",
+    }, _links(setup)
+    other = bpy.data.objects["person_beta"].pose.bones["mixamorig:RightHand"]
+    assert not other.constraints, "a hand of another person took a marker"
 
 
 def test_hand_bones_are_found_by_name():
@@ -453,6 +535,8 @@ def test_a_second_setup_keeps_one_link_and_the_first_saved_fit():
     second = fit_drag.prepare(gun, profile)
     assert second.remembered == 0, "a second setup must not make the moved gun the saved fit"
     assert len(_follow_constraints(_bone("Hand", "Right"))) == 1, "a second setup stacked constraints"
+    targets = [obj for obj in bpy.context.scene.objects if obj.name.startswith(fit_drag.REACH_PREFIX)]
+    assert len(targets) == 2, [obj.name for obj in targets]
     assert fit_drag.reset() == 1
     assert (gun.location - GUN_AT).length < 1e-5, gun.location
 

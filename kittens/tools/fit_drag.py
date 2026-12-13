@@ -10,11 +10,13 @@ The panel's "Fit in hands" box gets a third button beside "Show on person" (KIT-
    forward axis (the profile's ``forward_axis``, +X for guns) is removed again as soon as it happens. The lock shows
    on the objects (``lock_rotation``) and a depsgraph handler removes a roll that comes from anywhere else, e.g. a
    script or an add-on, so the file never keeps one;
-3. **the hands follow the markers live**: the hand bone nearest a held marker (the profile's ``grip`` and ``support``
-   roles) gets a Child Of constraint to that marker, so moving the gun or one of those markers moves the hand with
-   it. The hand keeps its place at the moment it is linked, so nothing jumps. Hand bones are found by name
-   (``mixamorig:RightHand``, ``hand.L``, …: a bone whose name ends in "hand"), which every riggable skeleton has;
-   a hand farther than :data:`REACH` from a marker is left alone;
+3. **the hands follow the markers live**: the hand of the gun's own person nearest a held marker (the profile's
+   ``grip`` and ``support`` roles) gets an IK constraint that holds its tail on an empty, and that empty follows the
+   marker with a Child Of constraint. Moving the gun or one of those markers bends the arm, and the hand stays on
+   it. The hand keeps its place at the moment it is linked, so nothing jumps. An IK is needed because a hand is
+   connected to its forearm in a Mixamo rig: a constraint on the hand alone can turn it, never move it. Hand bones
+   are found by name (``mixamorig:RightHand``, ``hand.L``, …: a bone whose name ends in "hand"); a hand farther
+   than :data:`REACH` from a marker is left alone;
 4. **Reset** puts the gun and its markers back where the **last saved fit** has them. The fit is remembered when the
    button first sets the stage up and again every time the file is saved (``save_post``), so Reset goes back to
    what is on disk, not to the state of the moment before the last save.
@@ -22,7 +24,8 @@ The panel's "Fit in hands" box gets a third button beside "Show on person" (KIT-
 The tool keeps its marks on the objects as properties: ``kittens_fit_drag`` (1: part of the fit),
 ``kittens_fit_barrel`` (the barrel's axis on the gun whose roll is locked) and ``kittens_fit_saved`` (the fit Reset
 returns to, 16 numbers of its matrix). They travel with the stage file, so a reopened stage can be reset at once.
-Saving the fit into the game is KIT-34.
+The hands' IK aims at empties named ``Kittens reach <marker>``, which the stage keeps with them. Saving the fit into
+the game is KIT-34.
 """
 
 from __future__ import annotations
@@ -43,7 +46,9 @@ GUN_PROPERTY = "kittens_fit_gun"  # the Gun list of tools/fit_pick.py; the fit t
 DRAG_KEY = "kittens_fit_drag"  # 1 on the gun and the markers that belong to the fit
 BARREL_KEY = "kittens_fit_barrel"  # the barrel's axis (0, 1, 2) on the gun whose roll stays locked
 SAVED_KEY = "kittens_fit_saved"  # the last saved fit: the object's matrix, 16 numbers
-FOLLOW_PREFIX = "Kittens follow "  # name of the Child Of constraint that moves a hand with its marker
+FOLLOW_PREFIX = "Kittens follow "  # name of the IK constraint that bends a hand's arm with its marker
+REACH_PREFIX = "Kittens reach "  # name of the empty at a hand's tail that the IK aims at and the marker moves
+ARM_CHAIN = 3  # bones the IK may bend: the hand, its forearm and its upper arm (the shoulder stays)
 HAND_ROLES = ("grip", "support")  # the markers a hand holds; the muzzle and the magazine take no hand
 MARKER_ORDER = ("muzzle", "grip", "support", "magazine")  # the profile's roles, in the order markers are handled
 PICK_GUN = "(pick a gun)"
@@ -53,8 +58,9 @@ AXES = ("X", "Y", "Z")
 UP = Vector((0.0, 0.0, 1.0))  # the game holds guns top up
 GIZMO_FLAGS = ("show_gizmo", "show_gizmo_tool", "show_gizmo_object_translate", "show_gizmo_object_rotate")
 HOW_TO = (
-    "Click with a gun shown on a person: the gun and its markers become draggable and the hands follow them. "
-    "Move with G or the arrows, turn with R. A gun never turns about its barrel. Reset returns to the saved fit."
+    "Click with a gun shown on a person: the gun and its markers become draggable and the arms bend so the hands "
+    "stay on them. Move with G or the arrows, turn with R. A gun never turns about its barrel. Reset returns to "
+    "the saved fit."
 )
 
 
@@ -213,9 +219,10 @@ def prepare(gun, profile, scene=None, space=None) -> DragSetup:
     """Make the gun and its markers draggable and let the hands follow them; returns what was set up.
 
     The parts become visible, selectable and selected (the gun is active), the roll about the barrel is locked, the
-    fit is remembered as the one Reset returns to (it is not overwritten when it already was remembered) and every
-    hand near a held marker starts to follow it. Nothing is saved here: the stage file is untouched until the user
-    saves it. ``space`` is the 3D view whose gizmos are switched on; it is looked up when None.
+    fit is remembered as the one Reset returns to (it is not overwritten when it already was remembered) and the
+    hands of the gun's person near a held marker start to follow it. Nothing is saved here: the stage file is
+    untouched until the user saves it. ``space`` is the 3D view whose gizmos are switched on; it is looked up when
+    None.
     """
     scene = scene if scene is not None else bpy.context.scene
     markers = marker_objects(scene, gun, profile)
@@ -230,7 +237,7 @@ def prepare(gun, profile, scene=None, space=None) -> DragSetup:
         part.lock_rotation[axis] = True  # the move/rotate gizmos offer no roll about the barrel
     gun[BARREL_KEY] = axis
     remembered = remember(parts)
-    hands = attach_hands(scene, held_markers(markers, profile))
+    hands = attach_hands(scene, gun, held_markers(markers, profile))
     _select(parts, gun)
     return DragSetup(gun, tuple(markers), hands, remembered, show_gizmos(space))
 
@@ -291,57 +298,123 @@ def _is_view_3d(space) -> bool:
 # --- the hands that follow the markers ----------------------------------------------------------------------------
 
 
-def attach_hands(scene, markers) -> list:
-    """Link each hand bone near a held marker to that marker; returns ``[(armature, bone, marker)]``.
+def attach_hands(scene, gun, markers) -> list:
+    """Let the gun's person's hands follow the held markers; returns ``[(armature, bone, marker)]``.
 
-    Every hand bone takes the nearest marker that no other hand has and is not farther than :data:`REACH`; a hand
-    with no marker in reach is left alone. Linking again keeps the existing constraint, so a second click never
-    stacks two of them and an already following hand does not jump.
+    Only the person that holds the gun takes part (:func:`gun_person`): a hand of another person of the stage never
+    follows, whatever its distance. The nearest hand-marker pair is taken first, so the nearer hand wins when both
+    are within :data:`REACH` (the right hand of a one-handed gun, not the left one that happens to come first in
+    the bone list). A hand with no marker left is left alone. Linking again keeps the existing constraint, so a
+    second click never stacks two of them and an already following hand does not jump.
     """
-    hands = []
-    taken = set()
-    for armature, bone in _hand_bones(scene):
-        head = armature.matrix_world @ bone.head
-        free = [marker for marker in markers if marker not in taken]
-        if not free:
-            break
-        marker = min(free, key=lambda item: (head - item.matrix_world.translation).length)
-        if (head - marker.matrix_world.translation).length > REACH:
+    person = gun_person(scene, gun, markers)
+    if person is None or not markers:
+        return []
+    pairs = []
+    for bone in person.pose.bones:
+        if not is_hand_bone(bone.name):
             continue
-        link_hand(bone, marker)
-        taken.add(marker)
-        hands.append((armature, bone, marker))
+        head = person.matrix_world @ bone.head
+        for marker in markers:
+            pairs.append(((head - marker.matrix_world.translation).length, bone, marker))
+    pairs.sort(key=lambda item: item[0])
+    hands = []
+    taken_hands = set()
+    taken_markers = set()
+    for distance, bone, marker in pairs:
+        if distance > REACH:
+            break  # the pairs are sorted: every pair left is farther
+        if bone.name in taken_hands or marker in taken_markers:
+            continue
+        link_hand(scene, person, bone, marker)
+        taken_hands.add(bone.name)
+        taken_markers.add(marker)
+        hands.append((person, bone, marker))
     return hands
 
 
-def link_hand(bone, marker):
-    """Let the pose ``bone`` follow ``marker`` with a Child Of constraint that keeps the bone where it is now."""
+def gun_person(scene, gun, markers):
+    """The armature that holds the gun: the gun's ``fit_person``, else the rig with the hand nearest a marker.
+
+    The stage names the person on the gun (``fit_person``, e.g. ``person_rifle_assault``); an empty that parents the
+    armature is looked through. Without that mark, the rig whose hand is nearest a held marker is taken, so a stage
+    that only shows one person still works.
+    """
+    name = gun.get("fit_person")
+    if name:
+        person = scene.objects.get(str(name))
+        if person is not None:
+            if person.type == "ARMATURE":
+                return person
+            armature = next((obj for obj in person.children_recursive if obj.type == "ARMATURE"), None)
+            if armature is not None:
+                return armature
+    if not markers:
+        return None
+    points = [marker.matrix_world.translation for marker in markers]
+
+    def hand_distance(armature) -> float:
+        heads = [armature.matrix_world @ bone.head for bone in armature.pose.bones if is_hand_bone(bone.name)]
+        return min((head - point).length for head in heads for point in points) if heads else float("inf")
+
+    armatures = [obj for obj in scene.objects if obj.type == "ARMATURE"]
+    return min(armatures, key=hand_distance, default=None)
+
+
+def link_hand(scene, person, bone, marker):
+    """Let the arm bend so the hand's tail stays on ``marker``; returns the IK constraint that does it.
+
+    A hand is connected to its forearm in a Mixamo rig, and Blender keeps a connected bone's head on its parent's
+    tail: a constraint on the hand alone can turn it but never move it. So the IK aims the hand's tail at an empty
+    (:func:`reach_target`), and the empty follows the marker. ``ARM_CHAIN`` lets the hand, its forearm and its upper
+    arm bend; the shoulder and the body stay where they are.
+    """
+    target = reach_target(scene, person, bone, marker)
     constraint = _follow_constraint(bone, marker)
+    if constraint is not None and constraint.type != "IK":
+        bone.constraints.remove(constraint)  # the Child Of of an older version of this tool
+        constraint = None
     if constraint is None:
-        constraint = bone.constraints.new("CHILD_OF")
+        constraint = bone.constraints.new("IK")
         constraint.name = FOLLOW_PREFIX + marker.name
-        constraint.target = marker
-        # The inverse makes the bone stay where it is at this moment; from then on it moves with the marker.
-        constraint.inverse_matrix = marker.matrix_world.inverted()
+        constraint.target = target
+        constraint.chain_count = ARM_CHAIN
+        constraint.use_rotation = False  # the arm bends; the hand keeps its own turn
+        constraint.use_stretch = False
     return constraint
 
 
+def reach_target(scene, person, bone, marker):
+    """The empty the IK aims at: it sits at the hand's tail and a Child Of keeps it on ``marker``."""
+    name = REACH_PREFIX + marker.name
+    target = scene.objects.get(name)
+    if target is None:
+        target = bpy.data.objects.new(name, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.02
+        scene.collection.objects.link(target)
+    target.hide_select = True
+    target.hide_viewport = False
+    try:
+        target.hide_set(True)  # seen by the arm, not in the way of the gun
+    except RuntimeError:  # not in a view layer
+        pass
+    target.matrix_world = Matrix.Translation(person.matrix_world @ bone.tail)
+    follow = next((item for item in target.constraints if item.type == "CHILD_OF" and item.target is marker), None)
+    if follow is None:
+        follow = target.constraints.new("CHILD_OF")
+        follow.target = marker
+    follow.name = FOLLOW_PREFIX + marker.name
+    # The inverse keeps the empty where it is now; from then on it moves with the marker.
+    follow.inverse_matrix = marker.matrix_world.inverted()
+    bpy.context.view_layer.update()  # the IK reads the target's place
+    return target
+
+
 def _follow_constraint(bone, marker):
-    """The Child Of constraint that already links ``bone`` to ``marker``, or None."""
+    """The constraint that already makes ``bone`` follow ``marker``, or None."""
     name = FOLLOW_PREFIX + marker.name
-    return next((item for item in bone.constraints if item.name == name and item.type == "CHILD_OF"), None)
-
-
-def _hand_bones(scene) -> list:
-    """``[(armature, pose bone)]`` of every hand bone in the scene, in a stable order."""
-    found = []
-    for obj in scene.objects:
-        if obj.type != "ARMATURE":
-            continue
-        for bone in obj.pose.bones:
-            if is_hand_bone(bone.name):
-                found.append((obj, bone))
-    return found
+    return next((item for item in bone.constraints if item.name == name), None)
 
 
 def is_hand_bone(name: str) -> bool:
