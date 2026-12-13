@@ -12,11 +12,11 @@ The panel's "Fit in hands" box gets a third button beside "Show on person" (KIT-
    script or an add-on, so the file never keeps one;
 3. **the hands follow the markers live**: the hand of the gun's own person nearest a held marker (the profile's
    ``grip`` and ``support`` roles) gets an IK constraint that holds its tail on an empty, and that empty follows the
-   marker with a Child Of constraint. Moving the gun or one of those markers bends the arm, and the hand stays on
-   it. The hand keeps its place at the moment it is linked, so nothing jumps. An IK is needed because a hand is
-   connected to its forearm in a Mixamo rig: a constraint on the hand alone can turn it, never move it. Hand bones
-   are found by name (``mixamorig:RightHand``, ``hand.L``, …: a bone whose name ends in "hand"); a hand farther
-   than :data:`REACH` from a marker is left alone;
+   marker with a Child Of constraint. Moving the gun or one of those markers bends the arm, the hand stays on it,
+   and the fist turns with the gun (the empty carries the hand's own turn). The hand keeps its place at the moment
+   it is linked, so nothing jumps. An IK is needed because a hand is connected to its forearm in a Mixamo rig: a
+   constraint on the hand alone can turn it, never move it. Hand bones are found by name (``mixamorig:RightHand``,
+   ``hand.L``, …: a bone whose name ends in "hand"); a hand farther than :data:`REACH` from a marker is left alone;
 4. **Reset** puts the gun and its markers back where the **last saved fit** has them. The fit is remembered when the
    button first sets the stage up and again every time the file is saved (``save_post``), so Reset goes back to
    what is on disk, not to the state of the moment before the last save.
@@ -48,6 +48,7 @@ BARREL_KEY = "kittens_fit_barrel"  # the barrel's axis (0, 1, 2) on the gun whos
 SAVED_KEY = "kittens_fit_saved"  # the last saved fit: the object's matrix, 16 numbers
 FOLLOW_PREFIX = "Kittens follow "  # name of the IK constraint that bends a hand's arm with its marker
 REACH_PREFIX = "Kittens reach "  # name of the empty at a hand's tail that the IK aims at and the marker moves
+CARRY_PREFIX = "Kittens carry "  # name of the Child Of on that empty, which carries the hand's place and turn
 ARM_CHAIN = 3  # bones the IK may bend: the hand, its forearm and its upper arm (the shoulder stays)
 HAND_ROLES = ("grip", "support")  # the markers a hand holds; the muzzle and the magazine take no hand
 MARKER_ORDER = ("muzzle", "grip", "support", "magazine")  # the profile's roles, in the order markers are handled
@@ -58,9 +59,9 @@ AXES = ("X", "Y", "Z")
 UP = Vector((0.0, 0.0, 1.0))  # the game holds guns top up
 GIZMO_FLAGS = ("show_gizmo", "show_gizmo_tool", "show_gizmo_object_translate", "show_gizmo_object_rotate")
 HOW_TO = (
-    "Click with a gun shown on a person: the gun and its markers become draggable and the arms bend so the hands "
-    "stay on them. Move with G or the arrows, turn with R. A gun never turns about its barrel. Reset returns to "
-    "the saved fit."
+    "Click with a gun shown on a person: the gun and its markers become draggable, and the arms bend and the fists "
+    "turn so the hands stay on the gun. Move with G or the arrows, turn with R. A gun never turns about its "
+    "barrel. Reset returns to the saved fit."
 )
 
 
@@ -366,8 +367,9 @@ def link_hand(scene, person, bone, marker):
 
     A hand is connected to its forearm in a Mixamo rig, and Blender keeps a connected bone's head on its parent's
     tail: a constraint on the hand alone can turn it but never move it. So the IK aims the hand's tail at an empty
-    (:func:`reach_target`), and the empty follows the marker. ``ARM_CHAIN`` lets the hand, its forearm and its upper
-    arm bend; the shoulder and the body stay where they are.
+    (:func:`reach_target`), and the empty follows the marker and carries the hand's own turn, so the fist turns with
+    the gun. ``ARM_CHAIN`` lets the hand, its forearm and its upper arm bend; the shoulder and the body stay where
+    they are.
     """
     target = reach_target(scene, person, bone, marker)
     constraint = _follow_constraint(bone, marker)
@@ -379,13 +381,17 @@ def link_hand(scene, person, bone, marker):
         constraint.name = FOLLOW_PREFIX + marker.name
         constraint.target = target
         constraint.chain_count = ARM_CHAIN
-        constraint.use_rotation = False  # the arm bends; the hand keeps its own turn
+        constraint.use_rotation = True  # the fist keeps its place in the gun's frame as the gun turns
         constraint.use_stretch = False
     return constraint
 
 
 def reach_target(scene, person, bone, marker):
-    """The empty the IK aims at: it sits at the hand's tail and a Child Of keeps it on ``marker``."""
+    """The empty the IK aims at: it sits at the hand's tail, turned like the hand, and a Child Of keeps it on ``marker``.
+
+    Its turn is what makes the IK turn the fist with the gun: the empty keeps the hand's own rotation in the gun's
+    frame, so a turn of the gun turns the hand by the same amount.
+    """
     name = REACH_PREFIX + marker.name
     target = scene.objects.get(name)
     if target is None:
@@ -399,12 +405,13 @@ def reach_target(scene, person, bone, marker):
         target.hide_set(True)  # seen by the arm, not in the way of the gun
     except RuntimeError:  # not in a view layer
         pass
-    target.matrix_world = Matrix.Translation(person.matrix_world @ bone.tail)
+    hand = person.matrix_world @ bone.matrix
+    target.matrix_world = Matrix.Translation(person.matrix_world @ bone.tail) @ hand.to_quaternion().to_matrix().to_4x4()
     follow = next((item for item in target.constraints if item.type == "CHILD_OF" and item.target is marker), None)
     if follow is None:
         follow = target.constraints.new("CHILD_OF")
         follow.target = marker
-    follow.name = FOLLOW_PREFIX + marker.name
+    follow.name = CARRY_PREFIX + marker.name
     # The inverse keeps the empty where it is now; from then on it moves with the marker.
     follow.inverse_matrix = marker.matrix_world.inverted()
     bpy.context.view_layer.update()  # the IK reads the target's place

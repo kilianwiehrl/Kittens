@@ -185,6 +185,17 @@ def _tail(side="Right", bone="Hand"):
     return armature.matrix_world @ armature.pose.bones[f"mixamorig:{side}{bone}"].tail
 
 
+def _matrix(side="Right"):
+    """The world matrix of a hand bone; its rotation shows whether the fist turns with the gun."""
+    armature = bpy.data.objects[PERSON]
+    return armature.matrix_world @ armature.pose.bones[f"mixamorig:{side}Hand"].matrix
+
+
+def _target(marker_name):
+    """The world place of the empty that the IK of that marker aims at."""
+    return bpy.data.objects[fit_drag.REACH_PREFIX + marker_name].matrix_world.translation.copy()
+
+
 def _follow_constraints(bone):
     """The IK constraints that make a hand's arm follow a marker."""
     return [item for item in bone.constraints if item.type == "IK"]
@@ -392,6 +403,22 @@ def test_the_hands_follow_the_gun_live():
     assert (_tail("Left") - left_after).length < 1e-5, "the other hand moved with a marker it does not hold"
 
 
+def test_the_fists_turn_with_the_gun():
+    gun = _stage()
+    fit_drag.prepare(gun, _profile())
+    gun_before = gun.matrix_world.copy()
+    fists_before = {"Right": _matrix("Right"), "Left": _matrix("Left")}
+    gun.matrix_basis = gun.matrix_basis @ Matrix.Rotation(math.radians(20), 4, "Z")
+    bpy.context.view_layer.update()
+    gun_delta = gun.matrix_world.to_quaternion() @ gun_before.to_quaternion().inverted()
+    for side, before in fists_before.items():
+        hand_delta = _matrix(side).to_quaternion() @ before.to_quaternion().inverted()
+        angle = gun_delta.rotation_difference(hand_delta).angle
+        assert math.degrees(min(angle, 2 * math.pi - angle)) < 0.5, f"the {side} fist did not turn with the gun"
+    assert (_tail("Right") - _target("Grip")).length < 1e-4, "the right hand left the Grip"
+    assert (_tail("Left") - _target("Support")).length < 1e-4, "the left hand left the Support"
+
+
 def test_a_hand_out_of_reach_is_left_alone():
     gun = _stage(left_hand_far=True)
     setup = fit_drag.prepare(gun, _profile())
@@ -405,6 +432,16 @@ def test_the_nearer_hand_takes_the_only_marker():
     setup = fit_drag.prepare(gun, _profile())
     assert _links(setup) == {(PERSON, "mixamorig:RightHand"): "Grip"}, _links(setup)
     assert not _follow_constraints(_bone("Hand", "Left")), "the farther left hand took the marker"
+
+
+def test_without_a_fit_person_the_rig_at_the_gun_is_taken():
+    gun = _stage()
+    del gun["fit_person"]
+    setup = fit_drag.prepare(gun, _profile())
+    assert _links(setup) == {
+        (PERSON, "mixamorig:RightHand"): "Grip",
+        (PERSON, "mixamorig:LeftHand"): "Support",
+    }, _links(setup)
 
 
 def test_only_the_gun_persons_hands_follow():
