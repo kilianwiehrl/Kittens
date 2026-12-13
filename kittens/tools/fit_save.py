@@ -9,13 +9,19 @@ The panel's **Fit in hands** box gets the saving step after "Show on person" (KI
 2. **it asks first**: the button opens a small window that names every file Kittens is about to write, with the
    gun's source, its ``.glb``, its icon and the protected list; cancelling writes nothing;
 3. a **copy** of the current file goes into a temp folder (``save_as_mainfile(copy=True)``), so the gun move that is
-   not saved yet is in it while the open file, the stage on disk and the game stay as they are until the apply;
+   not saved yet is in it while the open file, the stage on disk and the game stay as they are until the apply. The
+   copy is written with **every object visible**, and the stage gets its own hidden objects back right after: the
+   stage hides the other guns and people, and the game's script cannot read a hidden person's fists – it then takes
+   every gun for moved and rewrites it (found by this ticket's verification, 2026-12-13);
 4. the copy goes to the profile's **``fit_apply``** hook (KIT-31) with ``save=True`` – the same path as the game's
-   own ``apply_fits`` script: it shifts the gun's source so the grip is at the origin, sets ``Support``, saves the
-   source, writes the ``.glb`` and the icon, puts the gun into ``hand_edited.txt`` so the build scripts leave it
-   alone, and writes ``weapons.json`` when the gun was scaled;
-5. afterwards **Godot imports the game project once** (``settings.godot``, ``--headless --path <game> --import``), so
-   the game sees the new files. Without a Godot path the fit is still saved and the button says what is missing.
+   own ``apply_fits`` script. **Only the gun that was moved changes**: its source is shifted so the grip is at the
+   origin, ``Support`` is set, the source is saved, the ``.glb`` and the icon are written, the gun goes into
+   ``hand_edited.txt`` so the build scripts leave it alone, and ``weapons.json`` gets its length when the gun was
+   scaled;
+5. afterwards **Godot imports the game's Godot project once**: the folder inside the game project that holds
+   ``project.godot`` (St. Operators: ``game/``) is imported with ``settings.godot`` and
+   ``--headless --path <project> --import``, so the game sees the new files. Without a Godot path or a
+   ``project.godot`` the fit is still saved and the button says what is missing.
 
 A profile without a ``fit_apply`` hook (the shipped ``example``) says so with the core's own message, and no copy is
 written. Dragging the gun and its markers is KIT-35.
@@ -48,7 +54,9 @@ STAGE_COPY = "fit_save.blend"  # the fit copy the hook applies, in the temp fold
 DIALOG_WIDTH = 620  # pixels; wide enough for a game path on one line
 LINE_WIDTH = 76  # characters per line of the confirming window
 GODOT_TIMEOUT = 600  # seconds; a cold Godot start plus the game's files is far below this
+GODOT_PROJECT_FILE = "project.godot"  # where Godot's project file sits inside the game project
 GODOT_DONE = "Godot imported the game project."
+SKIPPED_FOLDERS = (".", "_")  # tool and cache folders; a game copy inside one is not the game's Godot project
 HOW_TO = (
     "Move the gun into place in the stage (Show on person), then click: Kittens asks first, then writes the gun's "
     "source, its model and its icon into the game and adds it to hand_edited.txt. Godot imports it afterwards."
@@ -86,8 +94,15 @@ class SaveResult:
         """Whether Godot imported the game project after the save."""
         return self.godot == GODOT_DONE
 
+    @property
+    def moved(self) -> bool:
+        """Whether the game changed a gun; a click on a stage where nothing was moved changes nothing."""
+        return not any(line.startswith("NOTHING MOVED") for line in self.changed)
+
     def summary(self) -> str:
         """The line the button reports: what was written, and whether Godot imported it."""
+        if not self.moved:
+            return "Nothing was moved in the stage, so the game did not change."
         text = f"Saved the fit of '{self.gun}' into the game"
         if self.changed:
             text += ": " + "; ".join(self.changed[:4])
@@ -222,10 +237,16 @@ def plan_files(gun: str, profile, settings, stage=None) -> SavePlan:
         lines.append(f"- {_relative(hand_edited, game)} ({state})")
     if length_file is not None:
         lines.append(f"- {_relative(length_file, game)} (its length, only when you scaled the gun)")
-    if (getattr(settings, "godot", "") or "").strip():
-        lines.append("Then Godot imports the game project once.")
-    else:
+    lines.append("Only what you moved changes: the other guns, people and files stay as they are.")
+    if not (getattr(settings, "godot", "") or "").strip():
         lines.append('Then Godot imports the game project; it needs "godot" in modeler.local.json.')
+    else:
+        try:
+            project = godot_project(game)
+        except FitSaveError:
+            lines.append("Then Godot imports the game project; Kittens finds no project.godot in it.")
+        else:
+            lines.append(f"Then Godot imports {_relative(project, game)} once.")
     return SavePlan(gun=gun, stage=Path(stage) if stage else None, files=files, lines=tuple(lines))
 
 
@@ -271,14 +292,59 @@ def save_fit_copy(out_dir) -> Path:
     """Write the current file, unsaved gun move included, as a ``.blend`` copy into ``out_dir`` and return its path.
 
     ``copy=True`` leaves the open file as it is, so the user's stage file stays as it was; the copy is what the hook
-    applies, so a gun moved but not saved is in it.
+    applies, so a gun moved but not saved is in it. The copy is written with every object of the scene **visible**:
+    the stage hides the guns and people the user did not choose, and the game's script cannot read a hidden person's
+    fists – it takes every gun for moved and rewrites it then (KIT-34 verification). The open stage gets exactly its
+    own hidden objects back, also when the copy cannot be written.
     """
     copy = Path(out_dir) / STAGE_COPY
     copy.parent.mkdir(parents=True, exist_ok=True)
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+    scene = bpy.context.scene
+    hidden = _hidden_state(scene)
+    try:
+        _show_all(scene)
+        try:
+            result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+        except RuntimeError as error:
+            raise FitSaveError(f"Cannot write the fit copy {copy}: {error}") from error
+    finally:
+        _restore_hidden(hidden)
     if "FINISHED" not in (result or {}) or not copy.is_file():
         raise FitSaveError(f"Blender cannot write the fit copy {copy}.")
     return copy
+
+
+def _hidden_state(scene) -> list:
+    """``(object, hide_viewport, hidden)`` of every object of the scene, so its visibility can be put back."""
+    return [(obj, obj.hide_viewport, _is_hidden(obj)) for obj in scene.objects]
+
+
+def _is_hidden(obj) -> bool:
+    """The view layer's own hide flag (``hide_set``); False for an object outside the view layer."""
+    try:
+        return obj.hide_get()
+    except RuntimeError:
+        return False
+
+
+def _show_all(scene) -> None:
+    """Make every object of the scene visible in the viewport – the copy must hold nothing hidden."""
+    for obj in scene.objects:
+        obj.hide_viewport = False
+        try:
+            obj.hide_set(False)
+        except RuntimeError:
+            pass  # not in the view layer: there is no per-layer flag to clear
+
+
+def _restore_hidden(state) -> None:
+    """Put the visibility of the open stage back exactly as it was before the copy was written."""
+    for obj, hide_viewport, hidden in state:
+        obj.hide_viewport = hide_viewport
+        try:
+            obj.hide_set(hidden)
+        except RuntimeError:
+            pass
 
 
 def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) -> SaveResult:
@@ -301,13 +367,19 @@ def save_into_game(gun: str, profile, settings, *, out_dir=None, importer=None) 
     result = hooks_module.fit_apply(profile, copy, settings=settings, save=True, out_dir=out)
     if not result.ok:
         raise FitSaveError(result.message)
+    changed = changed_lines(result)
+    if any(line.startswith("NOTHING MOVED") for line in changed):
+        # The game wrote nothing; importing the game project would only cost a Godot start.
+        godot = "Nothing was moved in the stage, so Kittens did not import the game."
+    else:
+        godot = _godot_note(settings, settings.game_project_path, importer)
     return SaveResult(
         gun=gun,
         stage=stage,
         copy=copy,
         hook=result,
-        changed=changed_lines(result),
-        godot=_godot_note(settings, settings.game_project_path, importer),
+        changed=changed,
+        godot=godot,
         files=plan.files,
     )
 
@@ -334,17 +406,50 @@ def _godot_note(settings, game, importer=None) -> str:
         return str(error)
 
 
-def godot_command(settings, game) -> list[str]:
-    """The command that imports the game project in the Godot console named by the settings.
+def godot_project(game) -> Path:
+    """The game's Godot project: the game project itself, or the folder in it that holds ``project.godot``.
 
-    Raises :class:`FitSaveError` when the settings name no Godot, or no game project to import.
+    St. Operators keeps its Godot project in ``game/`` inside the game repository, so ``--path`` must point there
+    and not at the repository root (KIT-34 verification: the root has no main scene and Godot exits with an error).
+    The game project root comes first, then its folders in alphabetical order. Tool and cache folders (``.git``,
+    ``_tmp`` …) are skipped: a copy of the game inside one is not the game's Godot project. Raises
+    :class:`FitSaveError` saying what to do when there is none.
+    """
+    if game is None:
+        raise FitSaveError("Godot was not started: no game project is set.")
+    root = Path(game)
+    if (root / GODOT_PROJECT_FILE).is_file():
+        return root
+    try:
+        folders = sorted(
+            (
+                folder
+                for folder in root.iterdir()
+                if folder.is_dir()
+                and not folder.name.startswith(SKIPPED_FOLDERS)
+                and (folder / GODOT_PROJECT_FILE).is_file()
+            ),
+            key=lambda folder: folder.name.casefold(),
+        )
+    except OSError as error:
+        raise FitSaveError(f"Godot was not started: cannot read the game project {root}: {error}") from error
+    if not folders:
+        raise FitSaveError(
+            f"Godot was not started: no {GODOT_PROJECT_FILE} in {root} nor in one of its folders. "
+            "Open the game in Godot once and save again."
+        )
+    return folders[0]
+
+
+def godot_command(settings, game) -> list[str]:
+    """The command that imports the game's Godot project in the console named by the settings.
+
+    Raises :class:`FitSaveError` when the settings name no Godot, or the game has no Godot project.
     """
     godot = (getattr(settings, "godot", "") or "").strip()
     if not godot:
         raise FitSaveError('Godot was not started: set "godot" in modeler.local.json and save again.')
-    if game is None:
-        raise FitSaveError("Godot was not started: no game project is set.")
-    return [godot, "--headless", "--path", str(game), "--import"]
+    return [godot, "--headless", "--path", str(godot_project(game)), "--import"]
 
 
 def godot_import(settings, game, runner=None) -> str:

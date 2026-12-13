@@ -3,11 +3,16 @@
 
 The tests use a stand-in game (a temp folder with a gun model, its source, a protected list and a tiny
 ``tools/models/fit_apply.py``) and the shipped **St. Operators** profile, so the real hook path – ``fit_apply`` →
-the game's own apply script in a background Blender – is checked without the real game. The stand-in script records
-the stage copy it read and where the gun was, so a gun moved but not saved is proven to arrive.
+the game's own apply script in a background Blender – is checked without the real game. The stand-in script checks
+that the stage copy holds nothing hidden and applies only the gun that was moved, like the game's own script (both
+found by the verification of this ticket). It records the copy it read and the gun's place, so a gun moved but not
+saved is proven to arrive.
 
-Godot is never started: the save takes an ``importer``, and the closing tests check the command and the notes
-against recorders instead. Every stage, gun and game file these tests write lives in this file's temp folder.
+Godot is never started by the save itself: it takes an ``importer``, and the tests check the command – which must
+name the folder that holds ``project.godot``, St. Operators: ``game/`` – and the notes against recorders. One test
+starts the real Godot console on a throw-away project, one checks the real game's Godot folder, and one builds the
+real guns stage, hides the other guns like the button and saves a copy of it. Those three are skipped without the
+game and the Godot console in ``modeler.local.json``.
 """
 
 import contextlib
@@ -15,6 +20,7 @@ import importlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import textwrap
 import types
@@ -27,7 +33,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402
 
 helpers.kittens()
+fit_pick = importlib.import_module("kittens.tools.fit_pick")
 fit_save = importlib.import_module("kittens.tools.fit_save")
+hooks = importlib.import_module("kittens.core.hooks")
 panel = importlib.import_module("kittens.ui.panel")
 profiles_module = importlib.import_module("kittens.core.profiles")
 registry = importlib.import_module("kittens.core.registry")
@@ -41,35 +49,100 @@ MOVED = (5.0, 0.5, 1.4)  # where the tests move the gun without saving
 MODEL = "game/modules/shooter/models/weapons/alpha.glb"
 ICON = "game/modules/shooter/icons/weapons/alpha.png"
 
-# A stand-in game's tools/models/fit_apply.py: writes what the real script writes, and records what it read.
+# A stand-in game's tools/models/fit_apply.py: it reads the stage copy as the real script does – nothing may be
+# hidden, only the moved guns are applied – and writes what the real script writes.
 GAME_APPLY = '''
 import json
 import os
 
 import bpy
+from mathutils import Matrix
+
+
+def hidden(obj):
+    try:
+        return bool(obj.hide_viewport or obj.hide_get())
+    except RuntimeError:
+        return bool(obj.hide_viewport)
+
+
+def matrix(values):
+    return Matrix([values[index:index + 4] for index in range(0, 16, 4)])
+
+
+def moved(obj):
+    start = matrix(list(obj["fit_start"]))
+    return any(abs(a - b) > 1e-4 for row_a, row_b in zip(obj.matrix_world, start) for a, b in zip(row_a, row_b))
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-gun = sorted((obj for obj in bpy.data.objects if obj.get("fit_gun")), key=lambda obj: obj.name)[0]
-name = gun["fit_gun"]
-for path in (
-    os.path.join(HERE, "blend", name + ".blend"),
-    os.path.join(ROOT, "game", "modules", "shooter", "models", "weapons", name + ".glb"),
-    os.path.join(ROOT, "game", "modules", "shooter", "icons", "weapons", name + ".png"),
-):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as file:
-        file.write("written by the stand-in fit_apply.py")
-    print("WROTE", path)
+stuck = sorted(obj.name for obj in bpy.context.scene.objects if hidden(obj))
+assert not stuck, "the stage copy was saved with hidden objects: " + ", ".join(stuck)
+applied = []
+for gun in sorted((obj for obj in bpy.context.scene.objects if obj.get("fit_gun")), key=lambda obj: obj.name):
+    if not moved(gun):
+        continue
+    name = gun["fit_gun"]
+    for path in (
+        os.path.join(HERE, "blend", name + ".blend"),
+        os.path.join(ROOT, "game", "modules", "shooter", "models", "weapons", name + ".glb"),
+        os.path.join(ROOT, "game", "modules", "shooter", "icons", "weapons", name + ".png"),
+    ):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as file:
+            file.write("written by the stand-in fit_apply.py")
+        print("WROTE", path)
+    applied.append({"gun": name, "location": list(gun.location)})
+    print("GUN", name, "moved")
 hand_edited = os.path.join(HERE, "hand_edited.txt")
 with open(hand_edited, encoding="utf-8") as file:
     listed = [line.split("#")[0].strip() for line in file.read().splitlines()]
-if name not in listed:
-    with open(hand_edited, "a", encoding="utf-8") as file:
-        file.write(name + "\\n")
+with open(hand_edited, "a", encoding="utf-8") as file:
+    for fix in applied:
+        if fix["gun"] not in listed:
+            file.write(fix["gun"] + "\\n")
 with open(os.path.join(HERE, "applied.json"), "w", encoding="utf-8") as file:
-    json.dump({"gun": name, "stage": bpy.data.filepath, "location": list(gun.location)}, file)
-print("GUN", name, "moved")
+    json.dump({"stage": bpy.data.filepath, "guns": applied}, file)
+if not applied:
+    print("NOTHING MOVED")
+'''
+
+# A background Blender opens a saved stage copy and reports what the game's script gates on: hidden objects, and
+# the guns whose place differs from their fit_start.
+PROBE = '''
+import json
+import sys
+
+import bpy
+from mathutils import Matrix
+
+
+def matrix(values):
+    return Matrix([values[index:index + 4] for index in range(0, 16, 4)])
+
+
+def moved(obj):
+    start = matrix(list(obj["fit_start"]))
+    return any(abs(a - b) > 1e-4 for row_a, row_b in zip(obj.matrix_world, start) for a, b in zip(row_a, row_b))
+
+
+def hidden(obj):
+    try:
+        return bool(obj.hide_viewport or obj.hide_get())
+    except RuntimeError:
+        return bool(obj.hide_viewport)
+
+
+out = sys.argv[sys.argv.index("--") + 1]
+scene = bpy.context.scene
+report = {
+    "hidden": sorted(obj.name for obj in scene.objects if hidden(obj)),
+    "moved": sorted(obj["fit_gun"] for obj in scene.objects if obj.get("fit_gun") and moved(obj)),
+}
+with open(out, "w", encoding="utf-8") as file:
+    json.dump(report, file)
+print("PROBE", report)
 '''
 
 
@@ -170,7 +243,11 @@ def _stand_in_game(name: str) -> Path:
 
 
 def _small_stage(path: Path) -> None:
-    """A stand-in fitting stage like the game's: two guns, each with a person, a body and a label, and a loose cube."""
+    """A stand-in fitting stage like the game's: two guns, each with a person, a body and a label, and a loose cube.
+
+    Each gun carries the game's ``fit_start`` (its place when the stage was made), so the apply's "only what was
+    moved changes" rule can be checked.
+    """
     bpy.ops.wm.read_homefile(use_empty=True)
     scene = bpy.context.scene
     for index, name in enumerate(("alpha", "beta")):
@@ -194,6 +271,10 @@ def _small_stage(path: Path) -> None:
         scene.collection.objects.link(label)
     loose = bpy.data.objects.new("loose", None)
     scene.collection.objects.link(loose)
+    bpy.context.view_layer.update()
+    for name in ("alpha", "beta"):
+        gun = scene.objects[f"gun_{name}"]
+        gun["fit_start"] = [value for row in gun.matrix_world for value in row]
     path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(path), compress=True)
 
@@ -213,6 +294,19 @@ def _hide_beta(scene) -> None:
     beta.hide_viewport = True
 
 
+def _hidden(scene) -> list[str]:
+    """The names of the scene's hidden objects (``hide_viewport`` or the view layer's ``hide_set``)."""
+    names = []
+    for obj in scene.objects:
+        try:
+            hidden = obj.hide_viewport or obj.hide_get()
+        except RuntimeError:
+            hidden = obj.hide_viewport
+        if hidden:
+            names.append(obj.name)
+    return sorted(names)
+
+
 def _stamp(path: Path) -> tuple:
     """A file's size and time, to prove it was not written."""
     return (path.stat().st_size, path.stat().st_mtime_ns)
@@ -229,6 +323,39 @@ def _snapshot(folder: Path) -> dict:
 
 def _lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+
+def _copy_objects(copy: Path) -> dict:
+    """``{name: hide_viewport}`` for every object inside a saved ``.blend``, read without opening it."""
+    with bpy.data.libraries.load(str(copy), link=False) as (data_from, data_to):
+        data_to.objects = list(data_from.objects)
+    try:
+        return {obj.name: obj.hide_viewport for obj in data_to.objects if obj is not None}
+    finally:
+        for obj in data_to.objects:
+            if obj is not None:
+                bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def _stage_gun_names(stage: Path) -> list[str]:
+    """The model names of a stage file's gun objects, read without opening it."""
+    with bpy.data.libraries.load(str(stage), link=False) as (data_from, _data_to):
+        names = list(data_from.objects)
+    return sorted(name[4:] for name in names if name.startswith("gun_"))
+
+
+def _probe(copy: Path) -> dict:
+    """Open ``copy`` in a background Blender and report its hidden objects and its moved guns."""
+    out = copy.parent / "probe.json"
+    script = copy.parent / "probe.py"
+    script.write_text(textwrap.dedent(PROBE), encoding="utf-8")
+    request = hooks.FitRequest(
+        "fit_apply", profiles_module.load("st_operators"), settings_module.Settings(), "probe", copy.parent
+    )
+    process = request.run_blender(script, [str(out)], blend=copy, read_only=[])
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert out.is_file(), process.stdout + process.stderr
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def test_the_button_is_shipped_in_the_fit_in_hands_section():
@@ -278,7 +405,8 @@ def test_the_plan_names_every_file_the_save_writes():
         assert expected in text, (expected, text)
     assert plan.lines[0] == "Save the fit of 'alpha' into the game?", plan.lines[0]
     assert "the gun is added" in text, text
-    assert "Godot" in text, text
+    assert "Only what you moved changes" in text, text
+    assert 'it needs "godot" in modeler.local.json' in text, text
     assert plan.gun == GUN and plan.stage is None, plan
     assert {path.name for path in plan.files} == {
         "alpha.blend",
@@ -297,6 +425,16 @@ def test_the_plan_says_when_the_gun_is_listed_already():
 
     text = " ".join(fit_save.plan_files(GUN, profile, settings).lines)
     assert "already listed" in text and "the gun is added" not in text, text
+
+
+def test_the_plan_names_the_godot_project_folder():
+    game = _stand_in_game("save_plan_godot")
+    (game / "game" / fit_save.GODOT_PROJECT_FILE).write_text("config_version=5\n", encoding="utf-8")
+    profile = profiles_module.load("st_operators")
+    settings = settings_module.Settings(game_project=str(game), profile="st_operators", godot="godot.exe")
+
+    text = " ".join(fit_save.plan_files(GUN, profile, settings).lines)
+    assert "Then Godot imports game once." in text, text
 
 
 def test_the_button_asks_first_and_names_the_files_it_writes():
@@ -323,12 +461,34 @@ def test_the_button_asks_first_and_names_the_files_it_writes():
     assert bpy.data.filepath == str(stage)
 
 
+def test_the_copy_hides_nothing_and_the_stage_keeps_its_hidden_guns():
+    """Defect the verification found: a hidden person makes the game take every gun for moved."""
+    _open_stage("save_visible")
+    scene = bpy.context.scene
+    _hide_beta(scene)
+    scene.objects["gun_alpha"].location = MOVED
+    bpy.context.view_layer.update()
+    assert "gun_beta" in _hidden(scene), "the stage must hide the other gun for this test"
+
+    copy = fit_save.save_fit_copy(_folder("save_visible_out"))
+
+    flags = _copy_objects(copy)
+    assert flags, "the copy holds no objects"
+    assert set(flags.values()) == {False}, sorted(name for name, hidden in flags.items() if hidden)
+    assert "gun_beta" in _hidden(scene), "the open stage lost its hidden gun"
+    assert (scene.objects["gun_alpha"].location - Vector(MOVED)).length < 1e-6, "the unsaved fit was lost"
+
+
 def test_the_game_gets_the_source_model_and_icon_then_godot_imports():
     game = _stand_in_game("save_apply")
     stage = _open_stage("save_apply")
     scene = bpy.context.scene
+    _hide_beta(scene)
     scene.objects["gun_alpha"].location = MOVED  # moved in the stage, not saved
+    bpy.context.view_layer.update()
     before_stage = _stamp(stage)
+    before_model = _stamp(game / MODEL)
+    assert not (game / ICON).exists(), "the test game must start without an icon"
     profile = profiles_module.load("st_operators")
     settings = settings_module.Settings(game_project=str(game), profile="st_operators")
     imported = []
@@ -343,28 +503,37 @@ def test_the_game_gets_the_source_model_and_icon_then_godot_imports():
 
     assert result.imported, result.godot
     assert (game / "tools" / "models" / "blend" / "alpha.blend").read_text(encoding="utf-8").startswith("written")
-    assert (game / MODEL).is_file(), "the model the game loads was not written"
+    assert _stamp(game / MODEL) != before_model, "the model the game loads was not written"
     assert (game / ICON).is_file(), "the gun's icon was not written"
     assert GUN in [line.strip() for line in _lines(game / "tools" / "models" / "hand_edited.txt")], _lines(
         game / "tools" / "models" / "hand_edited.txt"
     )
     assert "already listed" in " ".join(fit_save.plan_files(GUN, profile, settings).lines)
     applied = json.loads((game / "tools" / "models" / "applied.json").read_text(encoding="utf-8"))
-    assert applied["gun"] == GUN, applied
+    assert [fix["gun"] for fix in applied["guns"]] == [GUN], applied
     assert Path(applied["stage"]).resolve() == result.copy.resolve(), applied
     assert Path(applied["stage"]).resolve() != stage.resolve(), "the hook read the stage file itself"
-    assert (Vector(applied["location"]) - Vector(MOVED)).length < 1e-3, applied
+    assert (Vector(applied["guns"][0]["location"]) - Vector(MOVED)).length < 1e-3, applied
+    # Only the moved gun changes: the stage's other gun is untouched in the game.
+    assert not (game / "game/modules/shooter/models/weapons/beta.glb").exists(), "an untouched gun was written"
+    assert not (game / "game/modules/shooter/icons/weapons/beta.png").exists(), "an untouched gun's icon was written"
+    assert "beta" not in [line.strip() for line in _lines(game / "tools" / "models" / "hand_edited.txt")]
     assert imported == [(game.resolve(), True)], "Godot must be asked after the apply"
     assert any(line.startswith(f"GUN {GUN}") for line in result.changed), result.changed
     assert bpy.data.filepath == str(stage), "the open file was replaced or saved"
     assert _stamp(stage) == before_stage, "the stage file on disk changed"
     assert (scene.objects["gun_alpha"].location - Vector(MOVED)).length < 1e-6, "the unsaved fit was lost"
+    assert "gun_beta" in _hidden(scene), "the open stage lost its hidden gun"
 
 
 def test_the_button_saves_the_fit_of_the_only_visible_gun():
     game = _stand_in_game("save_button")
     stage = _open_stage("save_button")
-    _hide_beta(bpy.context.scene)
+    scene = bpy.context.scene
+    _hide_beta(scene)
+    scene.objects["gun_alpha"].location = MOVED  # moved in the stage, not saved
+    bpy.context.view_layer.update()
+    before_model = _stamp(game / MODEL)
     with _active_settings(game, "st_operators"):
         kittens = helpers.kittens()
         kittens.register()
@@ -372,9 +541,37 @@ def test_the_button_saves_the_fit_of_the_only_visible_gun():
             assert bpy.ops.kittens.fit_save() == {"FINISHED"}, "the save left the game alone"
         finally:
             kittens.unregister()
-    assert (game / MODEL).is_file(), "the model was not written"
+    assert _stamp(game / MODEL) != before_model, "the model was not written"
     assert (game / "tools" / "models" / "applied.json").is_file(), "the apply hook did not run"
     assert GUN in [line.strip() for line in _lines(game / "tools" / "models" / "hand_edited.txt")]
+    assert bpy.data.filepath == str(stage)
+
+
+def test_a_click_without_a_move_changes_nothing_in_the_game():
+    """Only what was moved changes: a stage where nothing was moved writes no gun and starts no Godot."""
+    game = _stand_in_game("save_nothing")
+    stage = _open_stage("save_nothing")
+    _hide_beta(bpy.context.scene)
+    before_model = _stamp(game / MODEL)
+    before_list = _lines(game / "tools" / "models" / "hand_edited.txt")
+    profile = profiles_module.load("st_operators")
+    settings = settings_module.Settings(game_project=str(game), profile="st_operators")
+    imported = []
+
+    def importer(settings_argument, game_argument):
+        imported.append((settings_argument, game_argument))
+        return fit_save.GODOT_DONE
+
+    result = fit_save.save_into_game(GUN, profile, settings, out_dir=_folder("save_nothing_out"), importer=importer)
+
+    applied = json.loads((game / "tools" / "models" / "applied.json").read_text(encoding="utf-8"))
+    assert applied["guns"] == [], applied
+    assert _stamp(game / MODEL) == before_model, "a gun that was not moved got a new model"
+    assert not (game / ICON).exists(), "a gun that was not moved got a new icon"
+    assert _lines(game / "tools" / "models" / "hand_edited.txt") == before_list
+    assert imported == [], "Godot must not be started when nothing was moved"
+    assert result.moved is False and result.imported is False, result
+    assert result.summary() == "Nothing was moved in the stage, so the game did not change.", result.summary()
     assert bpy.data.filepath == str(stage)
 
 
@@ -444,11 +641,30 @@ def test_a_profile_without_the_apply_hook_says_so_and_writes_nothing():
     assert [path.name for path in out.iterdir()] == [], list(out.iterdir())
 
 
-def test_godot_is_asked_to_import_the_game_project_once():
+def test_godot_is_asked_to_import_the_godot_project():
     game = _folder("save_godot_game")
+    project = game / "game"
+    project.mkdir()
+    (project / fit_save.GODOT_PROJECT_FILE).write_text("config_version=5\n", encoding="utf-8")
     settings = settings_module.Settings(godot="C:/path/to/godot_console.exe")
+
+    assert fit_save.godot_project(game) == project, "the Godot project is game/, not the game repository root"
     command = fit_save.godot_command(settings, game)
-    assert command == [settings.godot, "--headless", "--path", str(game), "--import"], command
+    assert command == [settings.godot, "--headless", "--path", str(project), "--import"], command
+
+    root_game = _folder("save_godot_root")
+    (root_game / fit_save.GODOT_PROJECT_FILE).write_text("config_version=5\n", encoding="utf-8")
+    assert fit_save.godot_project(root_game) == root_game, "a project at the game root wins"
+
+    cache_game = _folder("save_godot_cache")
+    (cache_game / ".cache").mkdir()
+    (cache_game / ".cache" / fit_save.GODOT_PROJECT_FILE).write_text("x", encoding="utf-8")
+    try:
+        fit_save.godot_project(cache_game)
+    except fit_save.FitSaveError as error:
+        assert "project.godot" in str(error), error
+    else:
+        raise AssertionError("a project.godot in a cache folder was taken for the game's Godot project")
 
     calls = []
 
@@ -481,6 +697,73 @@ def test_a_missing_godot_is_a_note_not_a_failed_save():
     settings = settings_module.Settings(game_project=str(game), profile="st_operators")
     note = fit_save.godot_import(settings, game)
     assert "Godot was not started" in note and "modeler.local.json" in note, note
+
+
+def _local():
+    """This machine's settings, or a skip when there are none."""
+    try:
+        return helpers.settings()
+    except Exception as error:  # noqa: BLE001 – no local file is a skip, not a failure
+        helpers.skip(f"no local settings: {error}")
+
+
+def test_godot_imports_a_temporary_project():
+    """Game-dependent: the real Godot console imports a project from the folder the command names."""
+    local = _local()
+    if not local.godot or not Path(local.godot).is_file():
+        helpers.skip('no Godot in modeler.local.json; set "godot" to run the real import')
+    game = _folder("save_godot_real")
+    project = game / "game"
+    project.mkdir()
+    (project / fit_save.GODOT_PROJECT_FILE).write_text(
+        'config_version=5\n\n[application]\n\nconfig/name="Kittens save test"\n', encoding="utf-8"
+    )
+    note = fit_save.godot_import(settings_module.Settings(godot=local.godot), game)
+    assert note == fit_save.GODOT_DONE, note
+    assert (project / ".godot").is_dir(), "Godot wrote no import folder in the temporary project"
+
+
+def test_the_real_game_godot_project_is_found():
+    """Game-dependent: the folder with project.godot is the game or directly inside it."""
+    local = _local()
+    game = local.game_project_path
+    if game is None or not game.is_dir():
+        helpers.skip("no game project in modeler.local.json")
+    project = fit_save.godot_project(game)
+    assert (project / fit_save.GODOT_PROJECT_FILE).is_file(), project
+    assert project == game or project.parent == game, project
+
+
+def test_the_real_stage_copy_hides_nothing_and_only_the_moved_gun_differs():
+    """Game-dependent: the real guns stage, still hidden like the button leaves it, goes through the copy.
+
+    This is the defect the verification found: the copy must hold nothing hidden, and only the gun the user moved
+    may differ from its ``fit_start``. It does not run the game's apply script, which would write into the game.
+    """
+    local = _local()
+    game = local.game_project_path
+    if game is None or not (game / "tools" / "models" / "fit_stage.py").is_file():
+        helpers.skip("no St. Operators game project in modeler.local.json")
+    profile = profiles_module.load("st_operators")
+    built = hooks.fit_stage(profile, "guns", settings=local, out_dir=_folder("save_real_stage"))
+    if not built.ok:
+        if "No such file" in built.log and "person" in built.log.lower():
+            helpers.skip("the game's test person .blend is not on this machine")
+        assert built.ok, f"{built.message}\n{built.log}"
+    stage = built.outputs[0]
+    gun_name = _stage_gun_names(stage)[0]
+    fit_pick.show_stage(stage, gun_name, profile)  # hides every other gun and person, as the button does
+    scene = bpy.context.scene
+    scene.objects[f"gun_{gun_name}"].location.z += 0.01  # moved by hand, not saved
+    bpy.context.view_layer.update()
+    assert _hidden(scene), "the stage hides nothing; this test would prove nothing"
+
+    copy = fit_save.save_fit_copy(_folder("save_real_copy"))
+
+    assert _hidden(scene), "the open stage lost its hidden objects"
+    report = _probe(copy)
+    assert report["hidden"] == [], report["hidden"]
+    assert report["moved"] == [gun_name], report["moved"]
 
 
 if __name__ == "__main__":
