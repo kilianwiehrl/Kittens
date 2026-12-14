@@ -32,6 +32,10 @@
     "key": "look.length"
   },
   "protected_list": "tools/models/hand_edited.txt",
+  "clips": {
+    "files": "game/modules/shooter/models/soldier/*.fbx",
+    "skip": ["ybot"]
+  },
   "hooks": {
     "fit_stage": "hooks.py",
     "fit_motion": "hooks.py",

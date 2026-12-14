@@ -49,6 +49,7 @@ Work: Jira project KIT; how it is done: [`TASKS.md`](TASKS.md).
 | 2026-12-13 | Hair is **trimmed for good** to fit under the tightest helmet the person wears, not hidden per helmet, because hiding would need a game change (KIT-71). |
 | 2026-12-13 | **A person goes into the game through the profile hook `person_save`** (KIT-74), with the same rules as the fit hooks (no hook: "not supported", a broken hook: "failed", never an exception). The **Save person into game** button (panel box "Person") asks the hook first without `save` – it writes nothing and lists the files – and shows them; on OK it writes a `.blend` copy of the open file (unsaved changes included, the open file stays as it is) and calls the hook with `save=True`. The person's model name is the model Kittens opened, else the open `.blend`. The hook writes the editable source, the `.glb` and a **choices record** (head, hair, beard, skin, eyebrow; null = none) the game's rebuild can read, because the rebuild makes the person anew from MPFB and would otherwise drop what the user chose. The export runs in a background Blender into a temp folder with the game read-only; only a finished export is copied into the game. |
 | 2026-12-13 | Facial hair moves with the person's **Head** bone: the Mixamo skeleton has no jaw bone, so KIT-38's "moves with the jaw" means the head (KIT-72). |
+| 2026-12-14 | **A game clip is played on the person by each bone's turn away from its rest pose** (KIT-80). The game's clips (Mixamo `.fbx`) and the person (MPFB on the Mixamo skeleton) share bone names and a T-pose, but not how their bones point and roll (up to a full turn apart) nor their size (the clip is in centimetres), so copying a bone's rotation as it is twists the person. Kittens imports the clip, turns every person bone by as much as the clip's bone turns away from its own rest pose (world space), moves the hips up and down by the clip's hips scaled to the person's height (not forwards, so a running person stays in view), writes that into its own action "Kittens clip: <name>" and removes everything the import brought. **Back to rest pose** removes that action, gives the person back its own action (kept by a fake user while the clip plays) and the scene its frame range, frame and frame rate; the person's skeleton and its own actions are never changed. |
 
 ## Public repository rules
 
@@ -102,6 +103,7 @@ machine path (`load` refuses one).
 | `markers` | no | Role -> empty name, e.g. `{"muzzle": "Muzzle"}` |
 | `item_length` | no | Where the game keeps a gun's length: `{"file": "<data file>", "id": "{name}", "key": "look.length"}` – the item whose `"id"` matches, the dotted key inside it; the file may have `//` comments. The Size tool shows the number and writes it only when the user ticks it |
 | `protected_list` | no | File listing hand-edited models never to overwrite |
+| `clips` | no | Where the game's animation clips are (KIT-80): `{"files": "<folder>/*.fbx", "skip": ["<name>"]}` – `files` a pattern relative to the game project; every `.fbx` / `.glb` / `.gltf` it matches is a clip named after its file, except the file names in `skip`. The **Poses** box lists them and plays one on the person; without the key it says "No clips in this profile." |
 | `hooks` | no | Hook name -> script path, relative to the profile's root: the game project for a game profile, the profile folder for a built-in one. Fit hooks (KIT-31): `fit_stage`, `fit_motion`, `fit_apply`; person hook (KIT-74): `person_save` – the file defines a function of that name taking the core's `FitRequest` and returning its `HookResult` (`kittens/core/hooks.py`) |
 
 `format` says which Kittens a profile needs: `1` is the current format, a missing field counts as 1, and a higher
@@ -137,8 +139,11 @@ of these, the profile and the model check (`check.ps1`, KIT-9) are updated to ma
   (item `"id"` = model name, `look.length` in metres; the file is JSON with `//` comments). The profile names it in
   `item_length`; the Size tool (KIT-24) changes that one number only when the user ticks it.
 - **People:** MPFB (MakeHuman) body with the Mixamo skeleton (`mixamorig:*`), `--match-rig` T-pose; clips retarget in
-  the game (`game/scripts/Battle/ClipRetarget.cs`). Gear goes on by slot via `tools/models/fit_gear.py`; fixes are
-  stored in `tools/models/gear_fit.json` and re-applied on every rebuild (`tools/models/build_person_test.ps1`).
+  the game (`game/scripts/Battle/ClipRetarget.cs`). The clips are the Mixamo `.fbx` files in
+  `game/modules/shooter/models/soldier/` (`run`, `aim`, `reload`, `walk`, `idle`, …; no crouch clip yet) beside the
+  `ybot.fbx` model, which is no clip: the profile's `clips` names that folder and skips `ybot` (KIT-80). Gear goes
+  on by slot via `tools/models/fit_gear.py`; fixes are stored in `tools/models/gear_fit.json` and re-applied on every
+  rebuild (`tools/models/build_person_test.ps1`).
 - **Saving a person** (hook `person_save`, KIT-74, only when the user saves): the person's source goes to
   `tools/models/blend/<name>.blend` (the `source_rules`; pictures packed), its `.glb` to the people model folder
   where it already is (else the first `game/modules/<module>/models/people/`, `shooter` first), exported like
