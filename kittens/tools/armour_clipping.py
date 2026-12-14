@@ -7,8 +7,8 @@ step through an animation first, then click:
 - **Show poke-through** colours the piece's vertices that lie inside the body or inside another visible gear piece
   red (the rest white) and says how many there are ("12 places poke through"). The 3D view switches to Solid mode
   with "Attribute" colours, so the red shows at once;
-- **Clear** removes the marks from every piece again and switches the 3D view back to its material colours. Clear
-  before saving, so the saved ``.glb`` carries no marks.
+- **Clear** removes the marks from every piece again and switches the 3D view back to its material colours. It only
+  clears the view – every save leaves the marks out on its own.
 
 ``core/clipping.py`` does the work. Both clicks are one undo step each (Ctrl+Z). Without a person in the file or a
 selected piece the box says so, and the buttons do nothing.
@@ -30,7 +30,7 @@ CLEAR_ID = "kittens.armour_clipping_clear"
 TEXT_WIDTH = 30  # characters per line in the sidebar (its narrow width)
 HOW_TO = (
     "Pose the person, click the armour piece, then click: red shows where it pokes through the body or another "
-    "piece in this frame. Clear removes the red; do that before saving."
+    "piece in this frame. Clear removes the red from view; saving leaves the marks out on its own."
 )
 MARKS_SHADING = "VERTEX"  # the solid view's "Attribute" colours: shows the active colour attribute
 PLAIN_SHADING = "MATERIAL"  # Blender's default solid colours
@@ -133,7 +133,7 @@ class KITTENS_OT_armour_clipping_clear(bpy.types.Operator):
 
     bl_idname = CLEAR_ID
     bl_label = "Clear"
-    bl_description = "Remove the red poke-through marks from every piece, so a saved model carries none"
+    bl_description = "Remove the red poke-through marks from every piece"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
