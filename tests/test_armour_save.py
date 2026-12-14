@@ -32,6 +32,7 @@ import helpers  # noqa: E402
 helpers.kittens()
 armour_save = importlib.import_module("kittens.tools.armour_save")
 armour_pick = importlib.import_module("kittens.tools.armour_pick")
+clipping = importlib.import_module("kittens.core.clipping")
 hooks = importlib.import_module("kittens.core.hooks")
 panel = importlib.import_module("kittens.ui.panel")
 profiles_module = importlib.import_module("kittens.core.profiles")
@@ -595,6 +596,22 @@ def test_the_copy_hides_nothing_and_the_open_stage_keeps_its_hidden_piece():
     assert set(flags.values()) == {False}, sorted(name for name, hidden in flags.items() if hidden)
     assert "gear_waist_belt" in _hidden(scene), "the open stage lost its hidden piece"
     assert abs(chest.location.x - 0.02) < 1e-6, chest.location
+
+
+def test_the_fit_copy_has_no_poke_through_marks_and_the_open_stage_keeps_them():
+    """KIT-85: the marks may be shown while saving; the fit copy the hook reads must not carry them."""
+    _open_stage("save_marks")
+    piece = bpy.context.scene.objects["gear_chest_plate"]
+    clipping.mark(piece, [0, 1])
+    assert clipping.marked(piece) == 2
+
+    copy = armour_save.save_fit_copy(_folder("save_marks_out"))
+
+    assert clipping.marked(piece) == 2, "the open stage lost its marks"
+    bpy.ops.wm.open_mainfile(filepath=str(copy))
+    copied = bpy.context.scene.objects["gear_chest_plate"]
+    assert clipping.marked(copied) is None, "the fit copy carries the poke-through marks"
+    assert copied.data.color_attributes.get(clipping.ATTRIBUTE) is None, "the fit copy kept the mark attribute"
 
 
 def test_the_button_asks_first_and_writes_nothing_before_ok():

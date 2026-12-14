@@ -15,6 +15,7 @@ import helpers  # noqa: E402
 
 save_model_module = importlib.import_module("kittens.core.save_model")
 open_model_module = importlib.import_module("kittens.core.open_model")
+clipping_module = importlib.import_module("kittens.core.clipping")
 profiles_module = importlib.import_module("kittens.core.profiles")
 settings_module = importlib.import_module("kittens.core.settings")
 
@@ -72,8 +73,8 @@ def _assert_size(expected):
     assert all(abs(got - want) <= TOLERANCE for got, want in zip(actual, expected)), (actual, expected)
 
 
-def _glb_nodes(path):
-    """Return the node names in a GLB's JSON chunk, without importing the model."""
+def _glb_document(path):
+    """Return the JSON chunk of a GLB, without importing the model."""
     data = Path(path).read_bytes()
     magic, _version, length = struct.unpack_from("<4sII", data, 0)
     assert magic == b"glTF", magic
@@ -82,10 +83,23 @@ def _glb_nodes(path):
         chunk_length, chunk_type = struct.unpack_from("<II", data, offset)
         offset += 8
         if chunk_type == 0x4E4F534A:
-            document = json.loads(data[offset : offset + chunk_length])
-            return [node.get("name", "") for node in document.get("nodes", [])]
+            return json.loads(data[offset : offset + chunk_length])
         offset += chunk_length
     raise AssertionError("no JSON chunk in the GLB")
+
+
+def _glb_nodes(path):
+    """Return the node names in a GLB's JSON chunk, without importing the model."""
+    return [node.get("name", "") for node in _glb_document(path).get("nodes", [])]
+
+
+def _glb_colour_attributes(path):
+    """Return the ``COLOR_n`` attribute names the GLB's meshes carry."""
+    names = set()
+    for mesh in _glb_document(path).get("meshes", []):
+        for primitive in mesh.get("primitives", []):
+            names.update(key for key in primitive.get("attributes", {}) if key.startswith("COLOR_"))
+    return names
 
 
 def test_save_writes_both_files_and_a_round_trip_keeps_size_and_markers():
@@ -143,6 +157,22 @@ def test_saving_twice_replaces_the_existing_files():
     bpy.ops.wm.open_mainfile(filepath=str(second.blend_path))
     assert bpy.data.objects.get("Second") is not None, "the overwritten .blend is stale"
     assert bpy.data.objects.get("FirstOnly") is None, "the overwritten .blend kept an old object"
+
+
+def test_a_saved_glb_has_no_poke_through_colours_with_and_without_a_material():
+    """KIT-85: marks are a view aid only; no saved .glb may carry them, and the open file keeps them."""
+    for material in (False, True):
+        _model()
+        piece = _mesh()
+        if material:
+            piece.data.materials.append(bpy.data.materials.new("Armour"))
+        clipping_module.mark(piece, [0, 1])
+        assert clipping_module.marked(piece) == 2
+        target = helpers.temp_dir() / ("marks_material" if material else "marks_plain")
+        result = save_model_module.save_model(target, "marked_piece", profile=_profile(), settings=_settings())
+        attributes = _glb_colour_attributes(result.glb_path)
+        assert attributes == set(), f"the saved .glb carries the marks (material={material}): {attributes}"
+        assert clipping_module.marked(bpy.data.objects["Body"]) == 2, "the open file lost its marks"
 
 
 def test_units_follow_the_profile():
