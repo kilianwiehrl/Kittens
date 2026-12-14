@@ -38,6 +38,7 @@ from mathutils import Matrix
 from ..core import hooks as hooks_module
 from ..core import profiles as profiles_module
 from ..core import settings as settings_module
+from ..core.save_model import without_marks
 
 NAME = "Save into game"
 SECTION = "Armour on person"
@@ -231,7 +232,8 @@ def save_fit_copy(out_dir) -> Path:
     ``copy=True`` leaves the open file as it is, so the user's stage file stays as it was; the copy is what the hook
     applies, so a piece moved but not saved is in it. The copy is written with every object of the scene **visible**:
     the stage hides the other pieces and people, and the game's script reads every piece – a hidden piece may not be
-    evaluated, and its place would be read wrong. The open stage gets exactly its own hidden objects back.
+    evaluated, and its place would be read wrong. Poke-through marks (KIT-77) stay off the copy (KIT-85) but stay on
+    the open stage. The open stage gets exactly its own hidden objects back.
     """
     copy = Path(out_dir) / STAGE_COPY
     copy.parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +242,8 @@ def save_fit_copy(out_dir) -> Path:
     try:
         _show_all(scene)
         try:
-            result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
+            with without_marks():
+                result = bpy.ops.wm.save_as_mainfile(filepath=str(copy), copy=True, compress=True)
         except RuntimeError as error:
             raise ArmourSaveError(f"Cannot write the fit copy {copy}: {error}") from error
     finally:

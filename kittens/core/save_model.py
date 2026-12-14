@@ -9,6 +9,10 @@ millimetres is converted back to its own units), visible objects only, modifiers
 profile's ``model_folders`` under the game project is refused too: one click must never put a ``.blend`` next to the
 game's models; saving into the game's own layout is KIT-34.
 
+Poke-through marks (``core/clipping.py``, KIT-77) are taken off every mesh while the files are written and put back
+afterwards: a ``.glb`` saved while a piece is marked carries no ``COLOR_n`` from the marks (KIT-85), and the open file
+still shows them.
+
 This module also holds the "Save model" operator, with that checkbox. The panel's Save box (``ui/panel.py``,
 KIT-54) calls :func:`save_model` with its folder, name and checkbox.
 """
@@ -17,11 +21,13 @@ from __future__ import annotations
 
 import fnmatch
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import bpy
 
+from . import clipping as clipping_module
 from . import profiles as profiles_module
 from . import settings as settings_module
 from .open_model import UNIT_SCALES
@@ -111,8 +117,9 @@ def save_model(
     target = _target_dir(target_dir, profile, settings)
     blend_path = target / f"{model_name}.blend"
     glb_path = target / f"{model_name}.glb"
-    _save_blend(blend_path)
-    _export_glb(glb_path, unit_scale)
+    with without_marks():
+        _save_blend(blend_path)
+        _export_glb(glb_path, unit_scale)
     return SaveResult(blend_path=blend_path, glb_path=glb_path)
 
 
@@ -220,6 +227,65 @@ def _relative_parts(path: Path, root: Path) -> tuple[str, ...] | None:
         return resolved.relative_to(base).parts
     except (OSError, ValueError):
         return None
+
+
+@contextmanager
+def without_marks():
+    """Hide the poke-through marks while the block runs, then put them back on the open file.
+
+    Every mesh's ``kittens_poke_through`` colour attribute (``core/clipping.py``) is saved and removed before the
+    block starts, so a written file carries no mark colour. The attributes return in :func:`_restore_marks` even
+    when the block fails. The user keeps seeing the marks, and the next save starts clean again.
+    """
+    saved = _hide_marks()
+    try:
+        yield
+    finally:
+        _restore_marks(saved)
+
+
+def _hide_marks() -> list[tuple]:
+    """Remove every mesh's poke-through marks; return what :func:`_restore_marks` needs to put them back."""
+    saved = []
+    for obj in bpy.data.objects:
+        mesh = getattr(obj, "data", None)
+        colours = getattr(mesh, "color_attributes", None)
+        if colours is None:
+            continue
+        attribute = colours.get(clipping_module.ATTRIBUTE)
+        if attribute is None:
+            continue
+        values = [0.0] * (len(attribute.data) * 4)
+        attribute.data.foreach_get("color", values)
+        saved.append(
+            (
+                mesh,
+                attribute.name,
+                attribute.domain,
+                attribute.data_type,
+                values,
+                mesh.get(clipping_module.PREVIOUS_KEY, None),
+            )
+        )
+        clipping_module.clear(obj)
+    return saved
+
+
+def _restore_marks(saved: list[tuple]) -> None:
+    """Give every mesh its poke-through marks back, with the same colours and as the active colour."""
+    for mesh, name, domain, data_type, values, previous in saved:
+        colours = mesh.color_attributes
+        attribute = colours.get(name)
+        if attribute is not None and (attribute.domain != domain or attribute.data_type != data_type):
+            colours.remove(attribute)
+            attribute = None
+        if attribute is None:
+            attribute = colours.new(name, data_type, domain)
+        attribute.data.foreach_set("color", values)
+        colours.active_color = attribute
+        if previous is not None:
+            mesh[clipping_module.PREVIOUS_KEY] = previous
+        mesh.update()
 
 
 def _save_blend(path: Path) -> None:
